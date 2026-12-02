@@ -2,7 +2,7 @@ namespace streaky/http-server/internal
 
 from /core/testing import assert-equal-bool, assert-equal-int
 from /core/errors import throwable
-from /streaky/http-server import websocket-group, websocket-subscription
+from /streaky/http-server import websocket-group, websocket-overflow, websocket-subscription
 
 private function discard-websocket-subscription; subscription websocket-subscription
     _discarded = move subscription
@@ -15,6 +15,24 @@ function test-websocket-group-bounds-each-session-queue throws throwable;
     assert-equal-int; (group.broadcast; 'one'), 2
     assert-equal-int; (group.broadcast; 'two'), 0
     assert-equal-int; (group.length;), 2
+
+function test-websocket-group-mixes-overflow-policies throws throwable;
+    group = instance websocket-group;
+    _newest = group.register; 'newest', 2, websocket-overflow::drop-newest
+    _oldest = group.register; 'oldest', 2, websocket-overflow::drop-oldest
+    _deeper = group.register; 'deeper', 3, websocket-overflow::drop-oldest
+
+    assert-equal-int; (group.broadcast; 'one'), 3
+    assert-equal-int; (group.broadcast; 'two'), 3
+    assert-equal-int; (group.evictions; 'oldest'), 0
+    assert-equal-int; (group.broadcast; 'three'), 2
+    assert-equal-int; (group.evictions; 'oldest'), 1
+    assert-equal-int; (group.evictions; 'deeper'), 0
+    assert-equal-int; (group.broadcast; 'four'), 2
+    assert-equal-int; (group.evictions; 'newest'), 0
+    assert-equal-int; (group.evictions; 'oldest'), 2
+    assert-equal-int; (group.evictions; 'deeper'), 1
+    assert-equal-int; (group.evictions; 'unknown'), 0
 
 function test-websocket-group-removes-only-the-targeted-session throws throwable;
     group = instance websocket-group;
@@ -29,20 +47,30 @@ function test-websocket-group-removes-only-the-targeted-session throws throwable
 
 function test-websocket-group-replacement-overwrites-only-mapped-endpoint throws throwable;
     group = instance websocket-group;
-    old = group.register; 'same', 1
+    old = group.register; 'same', 1, websocket-overflow::drop-oldest
     assert-equal-int; (group.broadcast; 'queued-before-replacement'), 1
-    replacement = group.register; 'same', 1
+    assert-equal-int; (group.broadcast; 'evicts-before-replacement'), 1
+    assert-equal-int; (group.evictions; 'same'), 1
+    replacement = group.register; 'same', 1, websocket-overflow::drop-oldest
+    assert-equal-int; (group.evictions; 'same'), 0
+    discard-websocket-subscription; move old
     assert-equal-int; (group.length;), 1
     assert-equal-int; (group.broadcast; 'new-endpoint-message'), 1
+    assert-equal-int; (group.broadcast; 'evicts-after-replacement'), 1
+    assert-equal-int; (group.evictions; 'same'), 1
     assert-equal-bool; (group.remove; 'same'), true
     assert-equal-int; (group.length;), 0
-    discard-websocket-subscription; move old
+    assert-equal-int; (group.evictions; 'same'), 0
     discard-websocket-subscription; move replacement
 
 function test-websocket-group-cleans-up-a-dropped-subscription throws throwable;
     group = instance websocket-group;
-    subscription = group.register; 'dropped', 1
+    subscription = group.register; 'dropped', 1, websocket-overflow::drop-oldest
+    assert-equal-int; (group.broadcast; 'queued'), 1
+    assert-equal-int; (group.broadcast; 'evicts-before-drop'), 1
+    assert-equal-int; (group.evictions; 'dropped'), 1
 
     discard-websocket-subscription; move subscription
     assert-equal-int; (group.broadcast; 'cleanup'), 0
     assert-equal-int; (group.length;), 0
+    assert-equal-int; (group.evictions; 'dropped'), 0

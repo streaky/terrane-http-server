@@ -14,6 +14,7 @@ import unittest
 import test_proxy_context
 
 read_frame = test_proxy_context.ProxyContextIntegrationTests.read_frame
+send_frame = test_proxy_context.ProxyContextIntegrationTests.send_frame
 
 FIXTURE = Path(__file__).resolve().parent / "resource-fixture"
 TERRANE = os.environ.get("TERRANE", "terrane")
@@ -115,6 +116,21 @@ class ResourceLifecycleTests(unittest.TestCase):
             self.assertEqual(read_frame(first)[0], 8)
             self.assertEqual(self.post(address, "/broadcast"), (200, b"1"))
             self.assertEqual(read_frame(second), (1, b"hello"))
+
+    def test_mixed_websocket_overflow_preserves_exact_fifo(self):
+        with self.running_server() as (address, _):
+            default = self.open_websocket(address, "/overflow-default")
+            oldest = self.open_websocket(address, "/overflow-oldest")
+            self.assertEqual(self.post(address, "/overflow"), (200, b"2,2,1,1;0,2"))
+
+            send_frame(default, 1, b"drain")
+            send_frame(oldest, 1, b"drain")
+            self.assertEqual(read_frame(default), (1, b"one"))
+            self.assertEqual(read_frame(default), (1, b"two"))
+            self.assertEqual(read_frame(default)[0], 8)
+            self.assertEqual(read_frame(oldest), (1, b"three"))
+            self.assertEqual(read_frame(oldest), (1, b"four"))
+            self.assertEqual(read_frame(oldest)[0], 8)
 
     def test_group_drop_drains_queued_messages_before_close(self):
         with self.running_server() as (address, _):

@@ -44,6 +44,8 @@ shutdown_serving = "rust/shutdown_serving.rs"
 observation = "rust/observation.rs"
 # Stream borrowed multipart fields into the original temporary descriptors.
 multipart = "rust/multipart.rs"
+# Atomically replace the oldest Tokio mailbox entry and poll it for managed receive.
+websocket_queue = "rust/websocket_queue.rs"
 
 [rust-dependencies.multer]
 version = "=3.1.0"

@@ -11,6 +11,10 @@ from /core/collections import list, map
 from /deps/tokio/sync/broadcast import Sender as connection-lease
 from /deps/tokio/sync/mpsc import Sender as websocket-sender, Receiver as websocket-receiver
 
+enum websocket-overflow
+    drop-newest
+    drop-oldest
+
 private class websocket-channel-pair
     sender websocket-sender of string
     receiver websocket-receiver of string
@@ -26,69 +30,101 @@ private function websocket-channel websocket-channel-pair; capacity uint32
         WebsocketChannelPair { sender: Some(sender), receiver: Some(receiver) }
 
 private class websocket-managed-result
-    socket native-websocket
-    receiver websocket-receiver of string
     message websocket-message|none
     outgoing string|none
     socket-error string|none
     queue-closed bool
 
-    function construct; socket native-websocket, receiver websocket-receiver of string, message websocket-message|none, outgoing string|none, socket-error string|none, queue-closed bool
-        this.socket = move socket
-        this.receiver = move receiver
+    function construct; message websocket-message|none, outgoing string|none, socket-error string|none, queue-closed bool
         this.message = move message
         this.outgoing = outgoing
         this.socket-error = socket-error
         this.queue-closed = queue-closed
 
-private async function receive-managed-result websocket-managed-result; socket mutable ref (native-websocket|none), receiver mutable ref ((websocket-receiver of string)|none)
-    # Select between two borrowed native receives and return both owners on completion.
+private class websocket-inbox
+    receiver (websocket-receiver of string)|none = none
+    evictions int = 0
+
+    function construct; receiver websocket-receiver of string
+        this.receiver = move receiver
+
+    mutable function close;
+        this.receiver = none
+
+private async function receive-managed-result websocket-managed-result; socket mutable ref (native-websocket|none), inbox shared ref websocket-inbox
+    # The native select polls borrowed transport and queue operations in one task.
     return rust
-        let mut socket = socket.take().expect("managed session socket is present");
-        let mut receiver = receiver.take().expect("managed subscription receiver is present");
+        let socket = socket.as_mut().expect("managed session socket is present");
         let (message, outgoing, socket_error, queue_closed) = tokio::select! {
             result = socket.recv() => match result {
                 Some(Ok(message)) => (Some(message), None, None, false),
                 Some(Err(error)) => (None, None, Some(error.to_string()), false),
                 None => (None, None, None, false),
             },
-            outgoing = receiver.recv() => {
+            outgoing = crate::websocket_queue::receive(&inbox) => {
                 let closed = outgoing.is_none();
                 (None, outgoing, None, closed)
             },
         };
         WebsocketManagedResult {
-            socket: Some(socket), receiver: Some(receiver),
             message, outgoing, socket_error, queue_closed,
         }
 
-public class websocket-subscription
-    private receiver (websocket-receiver of string)|none = none
+private owning interface websocket-receive-lease
+    function inbox-handle shared ref websocket-inbox;
 
-    private function construct; receiver websocket-receiver of string
-        this.receiver = move receiver
+private class websocket-receive-owner implements websocket-receive-lease
+    private inbox shared ref websocket-inbox
+
+    function construct; inbox shared ref websocket-inbox
+        this.inbox = inbox
+
+    function inbox-handle shared ref websocket-inbox;
+        return this.inbox
+
+    consuming function destruct;
+        inbox = this.inbox
+        inbox.close;
+
+public class websocket-subscription
+    private owner websocket-receive-lease|none = none
+
+    private function construct; inbox shared ref websocket-inbox
+        owner websocket-receive-lease = instance websocket-receive-owner; inbox
+        this.owner = move owner
 
 private owning interface websocket-outbound-endpoint
     function try-send bool; text ref string
     function is-closed bool;
+    function evictions int;
 
 private class websocket-queue-endpoint implements websocket-outbound-endpoint
     private sender websocket-sender of string
+    private inbox shared ref websocket-inbox
+    private drop-oldest bool
 
-    function construct; sender websocket-sender of string
+    function construct; sender websocket-sender of string, inbox shared ref websocket-inbox, overflow websocket-overflow|none
         this.sender = move sender
+        this.inbox = inbox
+        if overflow != none
+            match overflow
+                case websocket-overflow::drop-oldest
+                    this.drop-oldest = true
+                case websocket-overflow::drop-newest
+                    this.drop-oldest = false
 
     function try-send bool; text ref string
-        # Reserve queue capacity before allocating text; the permit borrows the sender.
+        # Tokio has no force-send; the native helper serializes eviction with receiving.
         return rust
             let sender = self.sender.as_ref().expect("initialized websocket endpoint");
-            match sender.try_reserve() {
-                Ok(permit) => { permit.send(text.to_owned()); true }
-                Err(_) => false,
-            }
+            let inbox = self.inbox.as_ref().expect("initialized websocket inbox");
+            crate::websocket_queue::try_send(sender, inbox, self.drop_oldest, text)
 
     function is-closed bool;
         return this.sender.is_closed;
+
+    function evictions int;
+        return this.inbox.evictions
 
 public class websocket-group
     private endpoints map of string, websocket-outbound-endpoint
@@ -96,15 +132,16 @@ public class websocket-group
     function construct;
         this.endpoints = map;
 
-    mutable function register websocket-subscription throws coercion-error; id string, capacity uint32
+    mutable function register websocket-subscription throws coercion-error; id string, capacity uint32, overflow websocket-overflow|none = none
         if capacity == 0
             throw coercion-error
         channel = websocket-channel; capacity
-        endpoint = instance websocket-queue-endpoint; move channel.sender
+        inbox = shared ref (instance websocket-inbox; move channel.receiver)
+        endpoint = instance websocket-queue-endpoint; move channel.sender, inbox, overflow
         this.endpoints.set; id, move endpoint
         # Re-registering an ID replaces the old sender; its receiver drains queued
         # messages before reporting closure to its managed session.
-        return instance websocket-subscription; move channel.receiver
+        return instance websocket-subscription; inbox
 
     mutable function broadcast int; text string
         delivered int = 0
@@ -115,6 +152,14 @@ public class websocket-group
             else if (ref this.endpoints[id]).is-closed;
                 this.endpoints.remove.checked; id
         return delivered
+
+    function evictions int; id string
+        # Observe the endpoint in place: this map owns its move-only senders.
+        return rust
+            self.endpoints.get(&id).map_or_else(
+                || terrane_int_support::Int::from(0_i128),
+                |endpoint| endpoint.evictions(),
+            )
 
     mutable function remove bool; id string
         removed = this.endpoints.remove.checked; id
@@ -155,17 +200,22 @@ public class websocket-session
 
     mutable async function receive-managed websocket-event throws throwable; subscription mutable ref websocket-subscription
         socket = move this.socket
-        receiver = move subscription.receiver
-        subscription.receiver = none
+        # A canceled receive drops its owner and closes the receiver. A losing
+        # queue poll in a completed selection leaves the owner intact.
+        owner = move subscription.owner
+        subscription.owner = none
         if socket == none
             return instance websocket-event; 'closed', none
-        if receiver == none
+        result websocket-managed-result
+        if owner != none
+            inbox = owner.inbox-handle;
+            result = await receive-managed-result; socket, inbox
+            this.socket = move socket
+            subscription.owner = move owner
+        else
             this.socket = move socket
             await this.close;
             return instance websocket-event; 'closed', none
-        result = await receive-managed-result; socket, receiver
-        this.socket = move result.socket
-        subscription.receiver = move result.receiver
         socket-error = move result.socket-error
         if socket-error != none
             throw http-error; 500, socket-error

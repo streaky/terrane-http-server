@@ -157,8 +157,11 @@ WebSocket endpoints are handled by the framework's internal route registration. 
 
 The current typed payload surface is text-first. Binary event payloads and explicit ping/pong payload APIs remain future additions; non-text events are identified without exposing Axum's message enum.
 
-Use `websocket-group` for bounded per-session outbound queues, broadcast, and
-targeted close. See the [WebSocket session reference](docs/src/records/api/websocket-session.yaml).
+Use `websocket-group` for bounded per-session outbound queues, broadcast, and targeted close.
+Full queues reject new messages by default. Register a subscription with
+`websocket-overflow::drop-oldest` to keep the newest updates instead; `evictions(id)`
+reports how many older messages that registration displaced. See the
+[WebSocket session reference](docs/src/records/api/websocket-session.yaml).
 
 ## Response control
 
