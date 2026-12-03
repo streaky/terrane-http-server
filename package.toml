@@ -72,7 +72,7 @@ version = "=0.1.5"
 effects = ["build"]
 
 [rust-dependencies.tower-http]
-version = "=0.6.6"
+version = "=0.6.11"
 features = ["fs", "add-extension"]
 effects = ["build", "filesystem"]
 
