@@ -95,6 +95,36 @@ function managed-handler (async function from websocket-session to none throws t
             if event.kind == 'closed'
                 return
 
+private async function overflow-parked-receive bool; session mutable ref websocket-session, subscription mutable ref websocket-subscription, group mutable ref websocket-group
+    # A normal await cannot stop at the first Pending. Drive this same future
+    # through that poll, fill its queue, then rely on its registered wakeup.
+    return rust
+        use std::future::{poll_fn, Future};
+        let mut receive = std::pin::pin!(session.receive_managed(subscription));
+        let mut first = true;
+        poll_fn(|cx| {
+            let result = receive.as_mut().poll(cx);
+            if first {
+                assert!(result.is_pending(), "empty idle session must park");
+                first = false;
+                for text in ["one", "two", "three", "four"] {
+                    group.broadcast(text.to_owned());
+                }
+            }
+            result
+        }).await.is_ok()
+
+private async function parked-overflow throws throwable; session websocket-session
+    group = instance websocket-group;
+    subscription = group.register; 'parked', 2, websocket-overflow::drop-oldest
+    await session.send-text; 'ready'
+    if await overflow-parked-receive; session, subscription, group
+        group.remove; 'parked'
+        while true
+            event = await session.receive-managed; subscription
+            if event.kind == 'closed'
+                return
+
 private function queued-subscription websocket-subscription throws throwable;
     group = instance websocket-group;
     subscription = group.register; 'queued', 2
@@ -144,6 +174,7 @@ async function main throws throwable;
     app = app.websocket; '/cancel', (managed-handler; group, 'cancel')
     app = app.websocket; '/overflow-default', (managed-handler; group, 'overflow-default')
     app = app.websocket; '/overflow-oldest', (managed-handler; group, 'overflow-oldest')
+    app = app.websocket; '/parked-overflow', parked-overflow
     app = app.websocket; '/queued', drain-after-group-drop
     app = app.route; 'POST', '/broadcast', broadcast
     app = app.route; 'POST', '/overflow', overflow

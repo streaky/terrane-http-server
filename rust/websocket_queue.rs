@@ -27,6 +27,10 @@ pub(crate) fn try_send(
         Ok(permit) => permit,
         Err(TrySendError::Closed(())) => return false,
         Err(TrySendError::Full(())) => {
+            // This endpoint is the sole sender; every reserve and send for this
+            // policy runs under this guard, as does receiving. Full therefore
+            // means queued text, not an outstanding permit, and try_recv
+            // releases one slot synchronously for this sender alone.
             inbox
                 .receiver
                 .as_mut()
@@ -43,6 +47,8 @@ pub(crate) fn try_send(
 
 /// Poll the same Tokio receiver directly in the socket's select. A pending
 /// poll consumes nothing, and no receiver ownership or guard crosses an await.
+/// Replace when Terrane can await this shared receiver without holding its
+/// guard while pending (the producer must be able to evict in that interval).
 pub(crate) async fn receive(inbox: &TerraneSharedCell<WebsocketInbox>) -> Option<String> {
     poll_fn(|cx| {
         let mut inbox = inbox.lock().expect("websocket inbox lock poisoned");

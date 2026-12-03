@@ -101,7 +101,7 @@ private owning interface websocket-outbound-endpoint
 private class websocket-queue-endpoint implements websocket-outbound-endpoint
     private sender websocket-sender of string
     private inbox shared ref websocket-inbox
-    private drop-oldest bool
+    private drop-oldest bool = false
 
     function construct; sender websocket-sender of string, inbox shared ref websocket-inbox, overflow websocket-overflow|none
         this.sender = move sender
@@ -154,7 +154,8 @@ public class websocket-group
         return delivered
 
     function evictions int; id string
-        # Observe the endpoint in place: this map owns its move-only senders.
+        # A miss is normal here. get.checked would copy a move-only endpoint;
+        # replace this lookup when Terrane can check membership or borrow on a hit.
         return rust
             self.endpoints.get(&id).map_or_else(
                 || terrane_int_support::Int::from(0_i128),

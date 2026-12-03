@@ -10,7 +10,7 @@ private function discard-websocket-subscription; subscription websocket-subscrip
 function test-websocket-group-bounds-each-session-queue throws throwable;
     group = instance websocket-group;
     _first = group.register; 'first', 1
-    _second = group.register; 'second', 1
+    _second = group.register; 'second', 1, none
 
     assert-equal-int; (group.broadcast; 'one'), 2
     assert-equal-int; (group.broadcast; 'two'), 0

@@ -49,8 +49,9 @@ documentation:
         type; callers should handle it as a general `throwable`.
 
         `websocket-group` owns a map of session IDs to bounded outbound senders. Call
-        `register(id, capacity, overflow)` with a positive capacity to obtain a
-        `websocket-subscription`, then pass it to `websocket-session.receive-managed`.
+        `register(id, capacity)` with a positive capacity to obtain a subscription;
+        optionally pass an `overflow` policy as the third argument. Pass the
+        subscription to `websocket-session.receive-managed`.
         This receive operation waits for either a socket event or a queued group message;
         queued text is sent on the connection's own socket and returned as event kind `sent`.
         Removing an endpoint, replacing its ID, or dropping the group closes its
@@ -62,12 +63,14 @@ documentation:
         number of queues that accepted the new text, not the number of clients that read it.
         Omitting the policy or passing `none` selects `websocket-overflow::drop-newest`.
         When full, that queue keeps its pending messages and rejects the incoming text.
-        A full `websocket-overflow::drop-oldest` queue instead evicts its oldest pending text and accepts the incoming text. Neither
-        policy waits for a slow client or changes another subscription's policy.
-        `evictions(id)` counts oldest messages displaced for that registration; it starts
-        at zero on replacement and returns zero for an unknown or removed ID.
-        Rejected incoming messages do not increment it. `remove(id)` affects only that ID. Group map access
-        is synchronous, and neither session nor group locks are held across an await.
+        A full `websocket-overflow::drop-oldest` queue evicts its oldest pending text
+        and accepts the incoming text. Neither policy waits for a slow client or
+        changes another subscription's policy.
+        `evictions(id)` is an advisory count, not a registration check. It starts at
+        zero on replacement and returns zero for unknown or removed IDs. Only evicting
+        an already queued message increments it; rejecting the incoming text does not.
+        `remove(id)` affects only that ID. Group map access is synchronous, and
+        neither session nor group locks are held across an await.
         Cancelling an in-flight managed receive ends that session and drops its
         subscription receiver. It is not a resumable timeout or a WebSocket close
         handshake. Use group removal for an orderly close that drains queued text.

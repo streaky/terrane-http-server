@@ -132,6 +132,14 @@ class ResourceLifecycleTests(unittest.TestCase):
             self.assertEqual(read_frame(oldest), (1, b"four"))
             self.assertEqual(read_frame(oldest)[0], 8)
 
+    def test_parked_receiver_wakes_after_oldest_messages_are_evicted(self):
+        with self.running_server() as (address, _):
+            client = self.open_websocket(address, "/parked-overflow")
+            self.assertEqual(read_frame(client), (1, b"three"))
+            self.assertEqual(read_frame(client), (1, b"four"))
+            self.assertEqual(read_frame(client)[0], 8)
+            self.assertEqual(self.post(address, "/broadcast"), (200, b"0"))
+
     def test_group_drop_drains_queued_messages_before_close(self):
         with self.running_server() as (address, _):
             client = self.open_websocket(address, "/queued")
