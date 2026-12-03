@@ -49,8 +49,9 @@ documentation:
         type; callers should handle it as a general `throwable`.
 
         `websocket-group` owns a map of session IDs to bounded outbound senders. Call
-        `register(id, capacity)` with a positive capacity to obtain a
-        `websocket-subscription`, then pass it to `websocket-session.receive-managed`.
+        `register(id, capacity)` with a positive capacity to obtain a subscription;
+        optionally pass an `overflow` policy as the third argument. Pass the
+        subscription to `websocket-session.receive-managed`.
         This receive operation waits for either a socket event or a queued group message;
         queued text is sent on the connection's own socket and returned as event kind `sent`.
         Removing an endpoint, replacing its ID, or dropping the group closes its
@@ -59,9 +60,17 @@ documentation:
         has an independent queue and is the only endpoint addressed by subsequent
         broadcasts under that ID. Dropping a subscription closes its receiver; a later
         broadcast detects and removes that stale endpoint. `broadcast(text)` returns the
-        number of queues that accepted the text. Full queues skip that session without
-        delaying others or removing it. `remove(id)` affects only that ID. Group map access
-        is synchronous, and neither session nor group locks are held across an await.
+        number of queues that accepted the new text, not the number of clients that read it.
+        Omitting the policy or passing `none` selects `websocket-overflow::drop-newest`.
+        When full, that queue keeps its pending messages and rejects the incoming text.
+        A full `websocket-overflow::drop-oldest` queue evicts its oldest pending text
+        and accepts the incoming text. Neither policy waits for a slow client or
+        changes another subscription's policy.
+        `evictions(id)` is an advisory count, not a registration check. It starts at
+        zero on replacement and returns zero for unknown or removed IDs. Only evicting
+        an already queued message increments it; rejecting the incoming text does not.
+        `remove(id)` affects only that ID. Group map access is synchronous, and
+        neither session nor group locks are held across an await.
         Cancelling an in-flight managed receive ends that session and drops its
         subscription receiver. It is not a resumable timeout or a WebSocket close
         handshake. Use group removal for an orderly close that drains queued text.
@@ -79,9 +88,13 @@ documentation:
             mutable async function close none throws throwable;
             mutable async function receive websocket-event throws throwable;
             mutable async function receive-managed websocket-event throws throwable; subscription mutable ref websocket-subscription
+        enum websocket-overflow
+            drop-newest
+            drop-oldest
         public class websocket-group
-            mutable function register websocket-subscription throws coercion-error; id string, capacity uint32
+            mutable function register websocket-subscription throws coercion-error; id string, capacity uint32, overflow websocket-overflow|none = none
             mutable function broadcast int; text string
+            function evictions int; id string
             mutable function remove bool; id string
             function length int;
       response: null

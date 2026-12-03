@@ -4,7 +4,7 @@ from /core/errors import throwable
 from /core/networking import listen-tcp
 from /core/collections import list
 from /core/time import clock, duration
-from /streaky/http-server import create-application, websocket-group, websocket-session, websocket-subscription, response-part, compose-response-stream
+from /streaky/http-server import create-application, websocket-group, websocket-overflow, websocket-session, websocket-subscription, response-part, compose-response-stream
 from /streaky/http-server/internal import incoming-request, wire-response, encoded-response
 
 async function upload wire-response throws throwable; request incoming-request
@@ -73,17 +73,53 @@ private async function cancel-idle-receive bool; session mutable ref websocket-s
             std::time::Duration::from_millis(10), session.receive_managed(subscription),
         ).await.is_err()
 
+private function register-managed websocket-subscription throws throwable; state shared ref websocket-group, id string
+    if id == 'overflow-oldest'
+        return state.register; id, 2, websocket-overflow::drop-oldest
+    return state.register; id, 2
+
 function managed-handler (async function from websocket-session to none throws throwable); group shared ref websocket-group, id string
     return async function; session websocket-session
-        state = group
-        subscription = state.register; id, 2
+        subscription = register-managed; group, id
+        await session.send-text; 'ready'
         if id == 'cancel'
-            await session.send-text; 'ready'
             canceled = await cancel-idle-receive; session, subscription
             if canceled
                 await clock::sleep; (duration::seconds; 60)
             return
-        await session.send-text; 'ready'
+        if id == 'overflow-default' or id == 'overflow-oldest'
+            # Wait for the client to release this socket after the HTTP batch.
+            _gate = await session.receive;
+        while true
+            event = await session.receive-managed; subscription
+            if event.kind == 'closed'
+                return
+
+private async function overflow-parked-receive bool; session mutable ref websocket-session, subscription mutable ref websocket-subscription, group mutable ref websocket-group
+    # A normal await cannot stop at the first Pending. Drive this same future
+    # through that poll, fill its queue, then rely on its registered wakeup.
+    return rust
+        use std::future::{poll_fn, Future};
+        let mut receive = std::pin::pin!(session.receive_managed(subscription));
+        let mut first = true;
+        poll_fn(|cx| {
+            let result = receive.as_mut().poll(cx);
+            if first {
+                assert!(result.is_pending(), "empty idle session must park");
+                first = false;
+                for text in ["one", "two", "three", "four"] {
+                    group.broadcast(text.to_owned());
+                }
+            }
+            result
+        }).await.is_ok()
+
+private async function parked-overflow throws throwable; session websocket-session
+    group = instance websocket-group;
+    subscription = group.register; 'parked', 2, websocket-overflow::drop-oldest
+    await session.send-text; 'ready'
+    if await overflow-parked-receive; session, subscription, group
+        group.remove; 'parked'
         while true
             event = await session.receive-managed; subscription
             if event.kind == 'closed'
@@ -113,6 +149,18 @@ async function main throws throwable;
         state = group
         sent = state.broadcast; 'hello'
         return encoded-response; 200, 'text/plain', ('' + sent)
+    overflow = async function wire-response; request incoming-request
+        state = group
+        one = state.broadcast; 'one'
+        two = state.broadcast; 'two'
+        three = state.broadcast; 'three'
+        four = state.broadcast; 'four'
+        default-evictions = state.evictions; 'overflow-default'
+        oldest-evictions = state.evictions; 'overflow-oldest'
+        state.remove; 'overflow-default'
+        state.remove; 'overflow-oldest'
+        summary = '' + one + ',' + two + ',' + three + ',' + four + ';' + default-evictions + ',' + oldest-evictions
+        return encoded-response; 200, 'text/plain', summary
     remove = async function wire-response; request incoming-request
         state = group
         closed = state.remove; 'first'
@@ -124,8 +172,12 @@ async function main throws throwable;
     app = app.websocket; '/first', (managed-handler; group, 'first')
     app = app.websocket; '/second', (managed-handler; group, 'second')
     app = app.websocket; '/cancel', (managed-handler; group, 'cancel')
+    app = app.websocket; '/overflow-default', (managed-handler; group, 'overflow-default')
+    app = app.websocket; '/overflow-oldest', (managed-handler; group, 'overflow-oldest')
+    app = app.websocket; '/parked-overflow', parked-overflow
     app = app.websocket; '/queued', drain-after-group-drop
     app = app.route; 'POST', '/broadcast', broadcast
+    app = app.route; 'POST', '/overflow', overflow
     app = app.route; 'POST', '/remove-first', remove
     app = app.route; 'GET', '/sized', sized-response
     app = app.route; 'GET', '/empty', empty-response
