@@ -7,7 +7,7 @@ from /core/documents/json import canonical-json
 from /streaky/http-server/internal import wire-response
 from /deps/http import HeaderName as native-header-name, HeaderValue as native-header-value
 
-/// Mutable instructions for one response, shared only within one invocation.
+@[doc; Mutable instructions for one response, shared only within one invocation.]
 public class response-context
     private settings shared ref response-settings = shared ref (instance response-settings;)
 
@@ -129,7 +129,7 @@ private function check-cookie; name string, value string
     if not valid
         throw coercion-error
 
-/// Error status and text only. Success/redirect control belongs to this.response.
+@[doc; Error status and text only. Success/redirect control belongs to this.response.]
 public class http-error implements throwable
     message string = ''
     private status int

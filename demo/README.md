@@ -156,9 +156,9 @@ paths or establish their throughput.
 
 Missing model fields retain their Terrane defaults; omitted `quantity` is zero. The codecs do not invent domain constraints such as positive quantities. `src/models.trn` defines the models, `src/api.trn` defines the API class, `src/site.trn` defines pages/static annotations, `src/websocket.trn` defines the echo session, and `src/main.trn` composes and starts the application.
 
-The demo's `///` comments are also its OpenAPI descriptions: parameter comments describe
-path/query inputs and request bodies, model comments describe object schemas, and field
-comments describe each request/response property, including nested list items. An endpoint's
+The demo's `@[doc; …]` text supplies its OpenAPI descriptions: parameter documentation describes
+path/query inputs and request bodies, model documentation describes object schemas, and field
+documentation describes each request/response property, including nested list items. An endpoint's
 final `@returns` section describes its response independently of the operation description.
 These descriptions appear in `/api/openapi.json`, which the `/docs/` viewer loads; no
 separate hand-maintained schema is needed.
