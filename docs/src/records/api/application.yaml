@@ -71,7 +71,8 @@ documentation:
 
         `allow-direct(network: string) -> application` and `allow-client(network: string) -> application` append entries to independent address/network allowlists. Empty lists are permissive; malformed networks surface when serving begins. Detailed trust and forwarding behavior is in [[http-server.guide.proxy-security]].
 
-        `has-routes() -> bool` is a non-consuming query indicating whether the internal router has registered routes.
+        `has-routes() -> bool` is a non-consuming query indicating whether the application
+        has registered HTTP routes, WebSocket registrations, or a root OpenAPI publication.
 
         `serve() -> async none throws throwable` consumes the application. It binds the configured address, compiles both network policies, installs request checks, then serves until the server terminates. Binding and policy compilation errors propagate as `throwable`; denied requests receive HTTP 403. A direct peer must pass its policy, and the resolved client address must pass its independent policy. Forwarded identity is trusted only from a permitted direct peer when the direct policy is non-permissive; otherwise the TCP peer is the client address. No shutdown handle is returned.
         Policy parsing retains its native error identity within the `throwable`
@@ -116,6 +117,21 @@ documentation:
         sees admitted HTTP requests, including WebSocket upgrade handshakes, but not
         WebSocket frames or requests rejected by the network access policy. Calling
         `observe-transport` again replaces the previous configuration.
+    - type: markdown
+      markdown: |-
+        The HTTP consumer uses the following generated-code support methods. Applications
+        should use the generated mounts and publisher in [[http-server.guide.annotations]]
+        instead of calling these methods directly:
+
+        - `mount-documented(prefix: string, handler-controller: controller, identity: string) -> application`
+          mounts the generated controller and records its canonical route-group declaration
+          identity. This is not a URL prefix or a validated name. Generated mounts supply the
+          matching identity; a caller-supplied identity could misrepresent the mounted routes.
+        - `has-documented-mount(identity: string) -> bool` checks that recorded identity
+          without consuming the application.
+        - `mount-openapi(prefix: string, schema: string) -> application` serves the
+          supplied JSON document at the prefix's `/openapi.json`. Publishing at `/`
+          replaces any earlier root publication.
     - type: example
       id: signatures
       title: Public declaration synopsis
@@ -135,6 +151,9 @@ documentation:
             consuming function allow-direct application; network string
             consuming function allow-client application; network string
             function has-routes bool;
+            consuming function mount-documented application; prefix string, handler-controller controller, identity string
+            function has-documented-mount bool; identity string
+            consuming function mount-openapi application; prefix string, schema string
             consuming async function serve none throws throwable;
             consuming async function serve-listener none throws throwable; bound tcp-listener
             consuming async function serve-until none throws throwable; shutdown async function to none throws throwable

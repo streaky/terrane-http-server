@@ -1,6 +1,6 @@
 namespace streaky/http-server/annotations
 
-from /core/annotations import annotation, annotation-target
+from /core/annotations import annotation, annotation-target, descriptor
 from /core/collections import list
 
 @[annotation; targets = (list; (instance annotation-target::callable;)), repeatable = false]
@@ -11,6 +11,8 @@ class endpoint
     description string = ''
     operation-id string = ''
     content-type string = 'application/json'
+    tags (list of string)|none = none
+    deprecated bool = false
 
 
 @[annotation; targets = (list; (instance annotation-target::parameter;)), repeatable = false]
@@ -20,10 +22,22 @@ class path
 @[annotation; targets = (list; (instance annotation-target::parameter;)), repeatable = false]
 class query
     name string = ''
+    schema-type string = ''
 
 @[annotation; targets = (list; (instance annotation-target::parameter;)), repeatable = false]
 class body
     formats (list of string)|none = none
+
+@[annotation; targets = (list; (instance annotation-target::callable;)), repeatable = true]
+class response-schema
+    status int
+    schema descriptor|none = none
+    shape string = 'single'
+    content-type string = ''
+    description string = ''
+
+@[annotation; targets = (list; (instance annotation-target::class;)), repeatable = false]
+class response-model
 
 @[annotation; targets = (list; (instance annotation-target::class;), (instance annotation-target::callable;)), repeatable = false]
 class api-documentation
@@ -35,6 +49,7 @@ class api-documentation
 class route-group
     prefix string = '/'
     document bool = true
+    manual bool = false
     response-formats (list of string)|none = none
     default-response-format string = ''
 

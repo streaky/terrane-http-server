@@ -128,9 +128,10 @@ documentation:
         - type: markdown
           markdown: |-
             Declare the HTTP consumer tool in the application manifest; Terrane builds it
-            automatically from the package-owned tool export. Select every handler and each
-            of its parameter declarations; parameter identities append `::parameter-name` to
-            the callable identity. Consumer tools are trusted executable code, not a sandbox.
+            automatically from the package-owned tool export. Select each route-group
+            class, every handler, and each annotated parameter. Parameter identities append
+            `::parameter-name` to the callable identity. Consumer tools are trusted
+            executable code, not a sandbox.
         - type: example
           id: consumer-manifest
           title: Manifest for an application beside the HTTP package
@@ -145,24 +146,21 @@ documentation:
             [consumers.http]
             tool = "streaky/http-server::http"
             declarations = [
-              "/catalog::read-item",
-              "/catalog::read-item::item-id",
-              "/catalog::read-item::quantity",
+              "/catalog::catalog-api",
+              "/catalog::catalog-api::read-item",
+              "/catalog::catalog-api::read-item::item-id",
+              "/catalog::catalog-api::read-item::quantity",
             ]
           response: null
           diagnostic: null
           markdown: null
         - type: markdown
           markdown: |-
-            `mount-annotated` configures an application from explicitly selected source
-            classes. It generates an adapter with a class instance and a copy of the
-            selected source, mounts the adapter at the `route-group` prefix, and applies
-            its `static-directory` declarations.
-            The generated OpenAPI document is served at `/api/openapi.json` when the API
-            class uses prefix `/api`; its schema paths include that prefix and its server URL
-            is `/`.
-            A group may set `document = false` to keep its endpoints out of the API
-            schema while still serving HTML pages.
+            Generated mounts install each selected route group at its declared prefix and
+            apply its `static-directory` declarations. For automatic and manual mounting
+            and where to serve OpenAPI, see
+            [[http-server.guide.annotations#explicit-route-group-composition]]. OpenAPI
+            operation paths include the group prefix and the server URL is `/`.
 
             Source classes have ordinary value semantics. A collection field alone is not
             shared mutable application state across copied callback receivers. The native
@@ -171,6 +169,54 @@ documentation:
             complete operations on that shared identity; handlers retain a local owning
             reference before invoking mutations. No store operation suspends or retains a
             lock across `await`. Changes are process-local and disappear on restart.
+    - id: explicit-route-group-composition
+      title: Injecting state and composing optional route groups
+      blocks:
+        - type: markdown
+          markdown: |-
+            Set `manual = true` on a `route-group` to construct its source yourself. The
+            consumer generates `mount-<class-name>` in `/generated/http-server`, taking the
+            application and the source instance. The class needs no default constructor.
+            Its endpoints and static directories use the declared prefix. Manual class
+            names must be distinct among the selected groups.
+
+            Groups can share a prefix. Distinct methods may share a path, but duplicate
+            method/path pairs, incompatible path placeholders, and duplicate operation IDs
+            are rejected even if the application mounts the groups conditionally.
+
+            `mount-annotated` constructs and mounts the groups that do not opt into
+            manual mounting. If every selected group is manual, it returns the
+            application unchanged. Each documented automatic group's prefix serves a
+            combined OpenAPI document for the automatic groups only: for example,
+            `/api/openapi.json` at `/api`. Manual groups never contribute operations to
+            this document, regardless of when they are mounted.
+
+            To publish all enabled groups together, call `publish-openapi` after mounting
+            them. It takes a snapshot of operations from mounted groups that did not set
+            `document = false` and serves it at `/openapi.json`. If `mount-annotated`
+            published a root document, the explicit publication replaces it without
+            changing documents at other prefixes. A manual mount alone serves no schema.
+            `openapi-json` returns the document for all selected documented operations
+            without consulting an application.
+        - type: example
+          id: mount-injected-router
+          title: Enable optional routes before publishing the schema
+          language: terrane
+          mode: illustrative
+          target: null
+          timeout-ms: null
+          source: |-
+            from /streaky/http-server import create-application
+            from /generated/http-server import mount-catalog-api, mount-admin-api, publish-openapi
+
+            app = create-application;
+            app = mount-catalog-api; move app, (instance catalog-api; store)
+            if admin-enabled
+                app = mount-admin-api; move app, (instance admin-api; store)
+            app = publish-openapi; move app
+          response: null
+          diagnostic: null
+          markdown: null
     - id: overview
       title: API title, version, and overview
       blocks:
@@ -199,6 +245,42 @@ documentation:
             multiple owners produce a consumer diagnostic rather than depending on selection
             order. Remember to include the owning declaration in `[consumers.http]`'s
             `declarations` list. The catalog demo annotates its already-selected API class.
+    - id: response-schemas
+      title: Declared response schemas
+      blocks:
+        - type: markdown
+          markdown: |-
+            The usual success schema follows the handler's return type. When a handler
+            returns `document-value`, describe its actual response with
+            `@[response-schema; status = 200, schema = item, shape = 'array']`. The
+            `schema` argument is a type descriptor: a supported scalar such as `string`,
+            `int`, `float`, or `bool`, `document-value` for an unrestricted value, or
+            a selected model class. The default `shape = 'single'` describes a single
+            value; `array` describes a list of the selected type and `map` describes an
+            object whose string keys map to values of that type. An explicit 200
+            declaration on a typed handler must match its ordinary return type. Its
+            media type and format negotiation still follow the endpoint and group.
+
+            Use `@[response-model;]` for classes that describe the shape of a document
+            response, rather than serving as typed handler inputs or outputs. Select
+            the class in the consumer manifest, and select individual fields to include
+            their comments. Public, non-static fields supply the properties, including
+            external field names and references to selected models. Lists and string-keyed
+            maps can nest recursively, as in `list of list of int` or
+            `map of string, list of item`. Nonoptional fields must be present
+            in the documented response even when Terrane would initialize them with a
+            default. These schema-only models do not generate JSON codecs.
+
+            Repeat `response-schema` with distinct statuses to describe other responses.
+            A declaration for a generated status, such as 422, replaces that status's
+            default documentation. Use `schema = none` to document only the status and
+            description. The media type for a non-200 body defaults to `application/json`;
+            use `schema = string, content-type = 'text/plain'` for plain-text errors
+            (media keys do not include charset). HEAD responses do not advertise bodies.
+            `description` overrides a status description; for 200 it falls back to the
+            handler's `@returns` comment. These annotations only describe responses; a
+            handler still chooses its status via response context or `http-error` and
+            must return or throw the documented payload itself.
     - id: metadata
       title: Metadata and validation
       blocks:
@@ -206,7 +288,8 @@ documentation:
           markdown: |-
             Import annotations from `/streaky/http-server/annotations`. `endpoint` on a method supplies
             `path`, `method`, optional `summary`, `description`, and `operation-id`, plus
-            `content-type` (default `application/json`). `path` and `query` supply an optional
+            `content-type` (default `application/json`), `tags` (an ordered list of strings),
+            and `deprecated` (default `false`). `path` and `query` supply an optional
             external `name`, defaulting to the parameter name. `body` identifies one required
             `document-value` or selected JSON model parameter. Body `formats` may be a distinct
             nonempty list containing `json` and/or `form`; omitted formats retain the legacy
@@ -217,12 +300,23 @@ documentation:
             Each parameter has exactly one transport annotation. Path placeholders must match
             the selected path parameters.
 
-            Requiredness and JSON schema types come from the actual signature. A path
-            parameter is always required. A query parameter without a default is required;
-            a default appears in both runtime extraction and OpenAPI. Integer conversion,
-            strict boolean conversion, missing required values, malformed JSON, and invalid
-            form escapes or UTF-8 fail with HTTP 422 before calling the handler. An explicit
-            body format list selects the representation from `Content-Type`; unsupported media
+            A path parameter is always required. A query parameter without a default is
+            required; scalar defaults appear in runtime extraction and OpenAPI.
+            A query parameter declared as `string|none = none` is optional and the handler
+            receives `none` when the key is absent. An empty value is still a string.
+            OpenAPI describes absence with `required: false` and publishes the scalar
+            schema without `null`; a literal `null` query value arrives as the string `"null"`.
+            Like other typed query bindings, it receives the first value if the name is
+            repeated. Use `@[query; schema-type = 'integer']` (also `number`, `boolean`,
+            or `string`) on a `string` or `string|none = none` parameter to document the
+            accepted value while keeping parsing in the handler. This does not coerce,
+            validate, or replace the incoming text. A string default cannot be documented
+            as a different scalar type.
+
+            Integer conversion, strict boolean conversion, missing required values, malformed
+            JSON, and invalid form escapes or UTF-8 fail with HTTP 422 before calling the
+            handler. An explicit body format list selects the representation from
+            `Content-Type`; unsupported media
             types or form charsets fail with HTTP 415. Form decoding treats `+` as space and
             preserves duplicate names as arrays in encounter order. The generated endpoint
             callback accepts the ordinary `throws throwable` effect, so handler failures
@@ -336,15 +430,17 @@ documentation:
 
             The consumer rejects unsupported signatures, contradictory parameter metadata,
             duplicate registrations and operation IDs, invalid methods or paths, and the
-            reserved `/api/openapi.json` route. Declaration documentation provides a
+            reserved group-relative `/openapi.json` route. Declaration documentation provides a
             description when explicit metadata does not provide one. Endpoints support
             `GET` and `HEAD`; GET may also be served for HEAD by the framework, while
             explicit HEAD registration overrides it. HEAD suppresses the body but preserves
             representation headers. Metadata-only HEAD handlers can set a known content
             length without retrieving the body; unknown length is not reported as zero.
-            `route-group` is class metadata with `prefix` (default `/`) and `document`
-            (default `true`). `static-directory` is repeatable class metadata with an
-            absolute URL `path` and a directory relative to the process working directory.
+            `route-group` is class metadata with `prefix` (default `/`), `document`
+            (default `true`), and `manual` (default `false`). `response-formats` and
+            `default-response-format` control response negotiation. `static-directory` is
+            repeatable class metadata with an absolute URL `path` and a directory relative
+            to the process working directory.
             Endpoint metadata adds `content-type`, default `application/json`;
             `text/html` and `text/plain` responses require string results.
 

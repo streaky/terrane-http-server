@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import re
+import select
 import subprocess
 import socket
 import tempfile
@@ -31,7 +32,22 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
         cls.directory = Path(cls.workspace.name)
         (cls.directory / "src").mkdir()
 
-    def check(self, source, selections, origin=None, code="S2061", class_bound=True):
+    _rejection_consumer_build = None
+
+    def rejection_consumer_command(self):
+        cls = type(self)
+        if cls._rejection_consumer_build is None:
+            # All rejection fixtures use the same tool; avoid preparing its
+            # native build graph again for each changed declaration selection.
+            cls._rejection_consumer_build = subprocess.run(
+                [str(COMPILER), "build", str(PACKAGE / "consumer")],
+                capture_output=True, text=True, timeout=COMPILER_TIMEOUT,
+            )
+        built = cls._rejection_consumer_build
+        self.assertEqual(built.returncode, 0, built.stderr)
+        return built.stdout.strip().splitlines()[-1]
+
+    def check(self, source, selections, origin=None, code="S2061", class_bound=True, message=None):
         if class_bound and not re.search(r"(?m)^class ", source):
             lines = source.splitlines(keepends=True)
             imports = "".join(line for line in lines if line.startswith("from "))
@@ -48,8 +64,10 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
             '[terrane-dependencies.streaky.http-server]',
             f'path = "{os.path.relpath(PACKAGE, self.directory)}"',
             '[consumers.http]',
-            'tool = "streaky/http-server::http"',
-            'declarations = [' + ', '.join(f'"/http-annotation-test::{name}"' for name in selections) + ']',
+            'command = ' + json.dumps(self.rejection_consumer_command()),
+            'declarations = [' + ', '.join(json.dumps(
+                name if name.startswith("/") else "/http-annotation-test::" + name
+            ) for name in selections) + ']',
         ])
         (self.directory / "package.toml").write_text(manifest)
         written = (
@@ -62,7 +80,6 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
         source_path.write_text(written)
         result = subprocess.run([str(COMPILER), "check", str(self.directory)], capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn(code, result.stderr)
         if code == "S2061":
             self.assertIsNotNone(origin, "Consumer diagnostics need an expected declaration origin")
             parts = origin.split("::")
@@ -78,11 +95,18 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
                 offset = declaration.end() + selected.start()
             line = written.count("\n", 0, offset) + 1
             column = offset - written.rfind("\n", 0, offset)
+            expected = rf"(?m)^{re.escape(str(source_path))}:{line}:{column}: error\[S2061\]:"
+            if message is not None:
+                expected += r"[^\n]*" + re.escape(message)
             self.assertRegex(
                 result.stderr,
-                rf"(?m)^{re.escape(str(source_path))}:{line}:{column}: error\[S2061\]:",
-                "Consumer failure must point at the declaration under test",
+                expected,
+                "Consumer failure must report the expected diagnostic at the declaration under test",
             )
+        else:
+            self.assertIn(code, result.stderr)
+            if message is not None:
+                self.assertIn(message, result.stderr)
 
     def test_duplicate_method_path(self):
         self.check("from /streaky/http-server/annotations import route-group\n"
@@ -90,6 +114,126 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
             "    @[endpoint; path = '/same']\n    async function first string;\n        return 'a'\n"
             "    @[endpoint; path = '/same']\n    async function second string;\n        return 'b'\n",
             ["api", "api::first", "api::second"], origin="api::second")
+
+    def test_duplicate_method_path_across_manual_groups(self):
+        self.check("from /streaky/http-server/annotations import route-group\n"
+            "@[route-group; prefix = '/api', manual = true]\nclass first-api uses http-api\n"
+            "    @[endpoint; path = '/same']\n    async function first string;\n        return 'a'\n"
+            "@[route-group; prefix = '/api', manual = true]\nclass second-api uses http-api\n"
+            "    @[endpoint; path = '/same']\n    async function repeated-route string;\n        return 'b'\n",
+            ["first-api", "first-api::first", "second-api", "second-api::repeated-route"],
+            origin="second-api::repeated-route", message="duplicate HTTP method/path route")
+
+    def test_manual_mount_name_conflicts_with_mount_annotated(self):
+        self.check("from /streaky/http-server/annotations import route-group\n"
+            "@[route-group; manual = true]\nclass annotated uses http-api\n"
+            "    @[endpoint; path = '/value']\n    async function value string;\n        return 'ok'\n",
+            ["annotated", "annotated::value"], origin="annotated",
+            message="manual HTTP route-group mount name conflicts with mount-annotated")
+
+    def test_duplicate_manual_mount_name_across_namespaces(self):
+        other = self.directory / "src/other"
+        other.mkdir()
+        self.addCleanup(other.rmdir)
+        other_source = other / "controller.trn"
+        other_source.write_text(textwrap.dedent("""\
+            namespace http-annotation-test/other
+            from /streaky/http-server import api as http-api
+            from /streaky/http-server/annotations import route-group
+            @[route-group; prefix = '/other', manual = true]
+            class controller uses http-api
+            """))
+        self.addCleanup(other_source.unlink)
+        self.check("from /streaky/http-server/annotations import route-group\n"
+            "@[route-group; manual = true]\nclass controller uses http-api\n"
+            "    @[endpoint; path = '/value']\n    async function value string;\n        return 'ok'\n",
+            ["/http-annotation-test/other::controller", "controller", "controller::value"],
+            origin="controller", message="duplicate manual HTTP route-group mount name")
+
+    def test_invalid_response_schema_declarations(self):
+        for fields, message in (
+            ("status = -1", "HTTP response schema status must be between 200 and 599"),
+            ("status = 199", "HTTP response schema status must be between 200 and 599"),
+            ("status = 600", "HTTP response schema status must be between 200 and 599"),
+            ("status = 422, schema = string, shape = 'object'",
+             "HTTP response schema shape must be single, array, or map"),
+            ("status = 422, schema = string, content-type = 'application/xml'",
+             "HTTP response schema content-type must be application/json, text/plain, or text/html"),
+            ("status = 422, shape = 'array'",
+             "bodyless HTTP response schemas cannot specify a shape or content-type"),
+            ("status = 422, content-type = 'application/json'",
+             "bodyless HTTP response schemas cannot specify a shape or content-type"),
+            ("status = 204, schema = string", "HTTP response status cannot carry a body: 204"),
+            ("status = 205, schema = string", "HTTP response status cannot carry a body: 205"),
+            ("status = 304, schema = string", "HTTP response status cannot carry a body: 304"),
+            ("status = 422, schema = int, content-type = 'text/plain'",
+             "text HTTP response schemas must use a single string"),
+            ("status = 422, schema = string, shape = 'array', content-type = 'text/html'",
+             "text HTTP response schemas must use a single string"),
+        ):
+            with self.subTest(fields=fields):
+                self.check("from /streaky/http-server/annotations import response-schema\n"
+                    "@[endpoint; path = '/value']\n"
+                    f"@[response-schema; {fields}]\n"
+                    "async function value string;\n    return 'ok'\n",
+                    ["value"], origin="value", message=message)
+
+    def test_mismatched_200_response_schema(self):
+        for fields, result, expression, message in (
+            ("schema = string, content-type = 'text/html'", "string", "'ok'",
+             "HTTP 200 schema content-type must match the endpoint content-type"),
+            ("schema = string", "none", "none",
+             "HTTP 200 schema does not match the bodyless result"),
+            ("schema = int", "string", "'ok'", "HTTP 200 schema does not match the handler result"),
+            ("schema = string, shape = 'array'", "string", "'ok'",
+             "HTTP 200 schema does not match the handler result"),
+            ("schema = none", "string", "'ok'", "HTTP 200 schema does not match the handler result"),
+        ):
+            with self.subTest(fields=fields, result=result):
+                self.check("from /streaky/http-server/annotations import response-schema\n"
+                    "@[endpoint; path = '/value']\n"
+                    f"@[response-schema; status = 200, {fields}]\n"
+                    f"async function value {result};\n    return {expression}\n",
+                    ["value"], origin="value", message=message)
+
+    def test_200_response_schema_rejects_a_different_model(self):
+        self.check(textwrap.dedent("""\
+            from /streaky/http-server/annotations import response-schema, route-group
+            class actual-item
+                amount int = 0
+            class declared-item
+                amount int = 0
+            @[route-group;]
+            class api uses http-api
+                @[endpoint; path = '/value']
+                @[response-schema; status = 200, schema = declared-item]
+                async function value actual-item;
+                    return instance actual-item;
+            """),
+            ["actual-item", "declared-item", "api", "api::value"], origin="api::value",
+            message="HTTP 200 schema does not match the handler result")
+
+    def test_invalid_query_schema_type(self):
+        schema_message = (
+            "HTTP query schema-type requires a string parameter and string, integer, number, or boolean schema"
+        )
+        for schema_type, parameter_type, message in (
+            ("integer", "int", schema_message),
+            ("array", "string", schema_message),
+            ("integer", "string = '1'", "HTTP query schema-type cannot override a string default"),
+        ):
+            with self.subTest(schema_type=schema_type, parameter_type=parameter_type):
+                self.check("@[endpoint; path = '/value']\n"
+                    f"async function value string; @[query; schema-type = '{schema_type}'] term {parameter_type}\n"
+                    "    return 'ok'\n", ["value", "value::term"], origin="value::term", message=message)
+
+    def test_optional_string_query_requires_explicit_none_default(self):
+        for default in ("", " = 'present'"):
+            with self.subTest(default=default):
+                self.check("@[endpoint; path = '/value']\n"
+                    f"async function value string; @[query;] term string|none{default}\n"
+                    "    return 'ok'\n", ["value", "value::term"], origin="value::term",
+                    message="optional HTTP string queries must declare a default of none")
 
     def test_missing_selected_parameter(self):
         self.check("from /streaky/http-server/annotations import route-group\n"
@@ -301,6 +445,156 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
                     except subprocess.TimeoutExpired:
                         server.kill()
                         server.communicate()
+
+    def test_compose_injected_groups_and_publish_enabled_operations(self):
+        manual = ["read-api", "read-api::value", "write-api", "write-api::write",
+            "write-api::extra", "hidden-api", "hidden-api::hidden"]
+        automatic = ["legacy-api", "legacy-api::legacy", "root-api", "root-api::root"]
+        manifest = self.directory / "package.toml"
+        manifest_prefix = '\n'.join([
+            'package = "http-annotation-test"',
+            'artifact = "executable"',
+            '[namespaces]',
+            'http-annotation-test = "src"',
+            '[terrane-dependencies.streaky.http-server]',
+            f'path = "{os.path.relpath(PACKAGE, self.directory)}"',
+            '[consumers.http]',
+            'tool = "streaky/http-server::http"',
+        ]) + '\ndeclarations = '
+        def select_groups(declarations):
+            manifest.write_text(manifest_prefix + json.dumps([
+                "/http-annotation-test::" + item for item in declarations
+            ]))
+        select_groups(manual + automatic)
+        (self.directory / "src/main.trn").write_text("""namespace http-annotation-test
+from /streaky/http-server import api, create-application
+from /streaky/http-server/annotations import route-group, endpoint
+from /generated/http-server import mount-annotated, mount-read-api, mount-write-api, mount-hidden-api, publish-openapi
+from /core/networking import listen-tcp
+from /core/process import arguments
+from /core/errors import throwable
+
+@[route-group; prefix = '/v1', manual = true]
+class read-api uses api
+    private message string
+
+    function construct; message string
+        this.message = message
+
+    @[endpoint; path = '/value']
+    async function value string;
+        return this.message
+
+@[route-group; prefix = '/v1', manual = true]
+class write-api uses api
+    @[endpoint; method = 'POST', path = '/value']
+    async function write string;
+        return 'posted'
+
+    @[endpoint; path = '/extra']
+    async function extra string;
+        return 'extra'
+
+@[route-group; prefix = '/v1', manual = true, document = false]
+class hidden-api uses api
+    @[endpoint; path = '/hidden']
+    async function hidden string;
+        return 'hidden'
+
+@[route-group; prefix = '/legacy']
+class legacy-api uses api
+    @[endpoint; path = '/legacy']
+    async function legacy string;
+        return 'legacy'
+
+@[route-group;]
+class root-api uses api
+    @[endpoint; path = '/root']
+    async function root string;
+        return 'root'
+
+async function main throws throwable;
+    supplied = arguments;
+    mode = supplied[0].text
+    app = create-application;
+    if mode == 'manual-first'
+        app = mount-read-api; move app, (instance read-api; 'injected')
+    app = mount-annotated; move app
+    if mode != 'manual-first'
+        app = mount-read-api; move app, (instance read-api; 'injected')
+    app = mount-hidden-api; move app, (instance hidden-api;)
+    if mode == 'enabled'
+        app = mount-write-api; move app, (instance write-api;)
+    if mode != 'unpublished'
+        app = publish-openapi; move app
+    app = app.with-connection-limit; 8
+    listener = await listen-tcp; '127.0.0.1:0'
+    print; listener.local-address
+    await app.serve-listener; move listener
+
+main
+""")
+        built = subprocess.run([str(COMPILER), "build", str(self.directory)],
+            capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        generated_warning = r"(?m)^.*generated/http/http-server\.trn:\d+:\d+: warning\["
+        self.assertNotRegex(built.stderr, generated_warning)
+        automatic_paths = {"/legacy/legacy": {"get"}, "/root": {"get"}}
+        for mode in ("enabled", "disabled", "manual-first", "unpublished"):
+            with self.subTest(mode=mode):
+                server = subprocess.Popen([built.stdout.strip().splitlines()[-1], mode],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    readable, _, _ = select.select([server.stdout], [], [], 10)
+                    self.assertTrue(readable, "Server did not report its bound address")
+                    host, port = server.stdout.readline().strip().rsplit(":", 1)
+                    def request(path, method="GET"):
+                        connection = http.client.HTTPConnection(host, int(port), timeout=5)
+                        try:
+                            connection.request(method, path)
+                            response = connection.getresponse()
+                            body = response.read()
+                            if response.getheader("Content-Type") == "application/json":
+                                body = json.loads(body)
+                            return response.status, body
+                        finally:
+                            connection.close()
+                    self.assertEqual(request("/v1/value"), (200, "injected"))
+                    self.assertEqual(request("/v1/hidden"), (200, "hidden"))
+                    self.assertEqual(request("/root"), (200, "root"))
+                    self.assertEqual(request("/v1/openapi.json")[0], 404)
+                    status, legacy = request("/legacy/openapi.json")
+                    self.assertEqual(status, 200)
+                    self.assertEqual({path: set(operations) for path, operations in legacy["paths"].items()},
+                        automatic_paths)
+                    status, schema = request("/openapi.json")
+                    self.assertEqual(status, 200)
+                    expected = dict(automatic_paths)
+                    if mode != "unpublished":
+                        expected["/v1/value"] = {"get"}
+                    if mode == "enabled":
+                        self.assertEqual(request("/v1/value", "POST"), (200, "posted"))
+                        self.assertEqual(request("/v1/extra"), (200, "extra"))
+                        expected["/v1/value"].add("post")
+                        expected["/v1/extra"] = {"get"}
+                    else:
+                        self.assertEqual(request("/v1/value", "POST")[0], 405)
+                        self.assertEqual(request("/v1/extra")[0], 404)
+                    self.assertEqual({path: set(operations) for path, operations in schema["paths"].items()},
+                        expected)
+                finally:
+                    server.terminate()
+                    try:
+                        server.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        server.kill()
+                        server.communicate()
+
+        select_groups(manual)
+        checked = subprocess.run([str(COMPILER), "check", str(self.directory)],
+            capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertNotRegex(checked.stderr, generated_warning)
 
     def test_all_supported_methods_and_scalar_responses(self):
         handlers = [
@@ -871,6 +1165,188 @@ main
                 process.kill()
                 process.wait()
             process.stderr.close()
+
+    def test_declared_response_schemas_and_optional_raw_query(self):
+        declarations = ["api", "api::rows", "api::rows::quantity", "sample",
+            "sample::quantities", "quantity-value", "detail", "api::typed",
+            "api::typed-item", "item"]
+        (self.directory / "package.toml").write_text("\n".join([
+            'package = "http-annotation-test"',
+            '[namespaces]',
+            'http-annotation-test = "src"',
+            '[terrane-dependencies.streaky.http-server]',
+            f'path = "{os.path.relpath(PACKAGE, self.directory)}"',
+            '[consumers.http]',
+            'tool = "streaky/http-server::http"',
+            'declarations = [' + ', '.join(json.dumps("/http-annotation-test::" + name)
+                for name in declarations) + ']',
+        ]))
+        (self.directory / "src/main.trn").write_text(r"""namespace http-annotation-test
+from /core/collections import list, map
+from /core/documents import document-value
+from /core/documents/json import parse-json, default-json-options
+from /core/errors import throwable
+from /core/networking import listen-tcp
+from /generated/http-server import mount-annotated
+from /streaky/http-server import api as http-api, create-application, http-error
+from /streaky/http-server/annotations import endpoint, query, response-model, response-schema, route-group
+
+@[response-model;]
+class quantity-value
+    amount int
+
+@[response-model;]
+class sample
+    /// Sample quantities by label.
+    quantities map of string, quantity-value metadata (external-name = 'byLabel')
+    nested map of string, map of string, int
+    batches map of string, list of quantity-value
+    matrix list of list of int
+
+@[response-model;]
+class detail
+    detail string
+
+class item
+    amount int = 0
+
+@[route-group;]
+class api uses http-api
+    @[endpoint; path = '/rows', tags = (list; 'example'), deprecated = true]
+    @[response-schema; status = 200, schema = sample, shape = 'array', description = 'Sample rows']
+    @[response-schema; status = 422, schema = detail, description = 'Invalid quantity']
+    @[response-schema; status = 500, schema = string, content-type = 'text/plain']
+    async function rows document-value throws throwable; @[query; schema-type = 'integer'] quantity string|none = none
+        if quantity != none
+            if quantity == ''
+                response = this.response
+                if response != none
+                    response.set-status; 422
+                return (parse-json; '{"detail":"Quantity is empty"}', (default-json-options;)).value
+            if quantity != '+01'
+                throw http-error; 500, 'unexpected quantity'
+            return (parse-json; '[{"byLabel":{"a":{"amount":1}},"nested":{"a":{"b":2}},"batches":{"a":[{"amount":3}]},"matrix":[[4,5]]}]', (default-json-options;)).value
+        return (parse-json; '[]', (default-json-options;)).value
+
+    @[endpoint; path = '/typed']
+    @[response-schema; status = 200, schema = int]
+    @[response-schema; status = 404, schema = none]
+    async function typed int;
+        return 7
+
+    @[endpoint; path = '/typed-item']
+    @[response-schema; status = 200, schema = item]
+    async function typed-item item;
+        return instance item;
+
+async function main throws throwable;
+    app = mount-annotated; (create-application;)
+    listener = await listen-tcp; '127.0.0.1:0'
+    print; listener.local-address
+    await app.serve-listener; move listener
+main
+""")
+        built = subprocess.run([str(COMPILER), "build", str(self.directory)],
+            capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        with subprocess.Popen([built.stdout.strip().splitlines()[-1]],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                readable, _, _ = select.select([process.stdout], [], [], 10)
+                self.assertTrue(readable, "Schema fixture did not report its bound address")
+                address = process.stdout.readline().decode().strip()
+                self.assertTrue(address, process.stderr.read().decode() if not address else "")
+                host, port = address.rsplit(":", 1)
+
+                def request(path):
+                    connection = http.client.HTTPConnection(host, int(port), timeout=5)
+                    try:
+                        connection.request("GET", path)
+                        with connection.getresponse() as response:
+                            return response.status, response.headers["Content-Type"], response.read()
+                    finally:
+                        connection.close()
+
+                self.assertEqual(request("/rows"), (200, "application/json", b"[]"))
+                status, media, body = request("/rows?quantity=%2B01&quantity=ignored")
+                self.assertEqual((status, media, json.loads(body)),
+                    (200, "application/json", [{
+                        "byLabel": {"a": {"amount": 1}},
+                        "nested": {"a": {"b": 2}},
+                        "batches": {"a": [{"amount": 3}]},
+                        "matrix": [[4, 5]],
+                    }]))
+                status, media, body = request("/rows?quantity=")
+                self.assertEqual((status, media, json.loads(body)),
+                    (422, "application/json", {"detail": "Quantity is empty"}))
+                self.assertEqual(request("/rows?quantity=null"),
+                    (500, "text/plain; charset=utf-8", b"unexpected quantity"))
+                status, media, body = request("/typed-item")
+                self.assertEqual((status, media, json.loads(body)),
+                    (200, "application/json", {"amount": 0}))
+
+                status, _, body = request("/openapi.json")
+                self.assertEqual(status, 200)
+                schema = json.loads(body)
+                schemas = schema["components"]["schemas"]
+
+                def resolve(fragment):
+                    return schemas[fragment["$ref"].split("/")[-1]]
+
+                operation = schema["paths"]["/rows"]["get"]
+                self.assertEqual(operation["tags"], ["example"])
+                self.assertIs(operation["deprecated"], True)
+                query = operation["parameters"][0]
+                self.assertIs(query["required"], False)
+                self.assertEqual(query["schema"], {"type": "integer"})
+                successful = operation["responses"]["200"]
+                self.assertEqual(successful["description"], "Sample rows")
+                array = successful["content"]["application/json"]["schema"]
+                self.assertEqual(array["type"], "array")
+                sample = resolve(array["items"])
+                self.assertCountEqual(sample["required"], ["byLabel", "nested", "batches", "matrix"])
+                mapping = sample["properties"]["byLabel"]
+                self.assertEqual(mapping["type"], "object")
+                self.assertEqual(mapping["description"], "Sample quantities by label.")
+                value_schema = resolve(mapping["additionalProperties"])
+                self.assertEqual(value_schema["properties"]["amount"]["type"], "integer")
+                fields = sample["properties"]
+                self.assertEqual(fields["nested"], {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "object",
+                        "additionalProperties": {"type": "integer"},
+                    },
+                })
+                self.assertEqual(fields["batches"]["type"], "object")
+                batch_values = fields["batches"]["additionalProperties"]
+                self.assertEqual(batch_values["type"], "array")
+                self.assertEqual(resolve(batch_values["items"]), value_schema)
+                matrix = fields["matrix"]
+                self.assertEqual(matrix["type"], "array")
+                self.assertEqual(matrix["items"]["type"], "array")
+                self.assertEqual(matrix["items"]["items"]["type"], "integer")
+                invalid = operation["responses"]["422"]
+                self.assertEqual(invalid["description"], "Invalid quantity")
+                self.assertEqual(resolve(invalid["content"]["application/json"]["schema"])["required"], ["detail"])
+                self.assertEqual(operation["responses"]["500"]["content"]["text/plain"]["schema"], {"type": "string"})
+                typed = schema["paths"]["/typed"]["get"]["responses"]
+                self.assertEqual(typed["200"]["content"]["application/json"]["schema"], {"type": "integer"})
+                self.assertNotIn("content", typed["404"])
+                typed_item = schema["paths"]["/typed-item"]["get"]["responses"]["200"]
+                item = resolve(typed_item["content"]["application/json"]["schema"])
+                self.assertEqual(item["title"], "item")
+                self.assertEqual(item["properties"]["amount"], {"type": "integer"})
+            finally:
+                process.kill()
+
+    def test_duplicate_documented_status_is_rejected(self):
+        self.check("from /streaky/http-server/annotations import response-schema\n"
+            "@[endpoint; path = '/value']\n"
+            "@[response-schema; status = 422, schema = none]\n"
+            "@[response-schema; status = 422, schema = string]\n"
+            "async function value string;\n    return 'ok'\n", ["value"], origin="value",
+            message="duplicate HTTP response schema status: 422")
 
 
 if __name__ == "__main__":

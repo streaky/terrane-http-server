@@ -60,9 +60,10 @@ documentation:
 
             from /streaky/http-server import api, create-application
             from /streaky/http-server/annotations import route-group, endpoint
+            from /generated/http-server import mount-site-api
             from /core/errors import throwable
 
-            @[route-group; prefix = '/']
+            @[route-group; prefix = '/site', manual = true]
             class site-api uses api
                 @[endpoint; method = 'GET|HEAD', path = '/']
                 async function home string;
@@ -70,7 +71,7 @@ documentation:
 
             async function main none throws throwable;
                 app = create-application;
-                app = app.mount-annotated; '/site', (instance site-api;)
+                app = mount-site-api; move app, (instance site-api;)
                 app = app.static-directory; '/assets', 'public'
                 await app.serve;
                 return none
