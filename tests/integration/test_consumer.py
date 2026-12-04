@@ -8,7 +8,6 @@ import json
 import os
 import re
 import select
-import shutil
 import subprocess
 import socket
 import tempfile
@@ -32,13 +31,6 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
         cls.addClassCleanup(cls.workspace.cleanup)
         cls.directory = Path(cls.workspace.name)
         (cls.directory / "src").mkdir()
-        dependency_lock = PACKAGE / "terrane-dependencies.lock"
-        shutil.copyfile(dependency_lock, cls.directory / dependency_lock.name)
-        # Preserve the package's resolved pins even when Cargo no longer selects
-        # a yanked dependency for a fresh application workspace.
-        native = cls.directory / ".trn/build/application"
-        native.mkdir(parents=True)
-        shutil.copyfile(dependency_lock, native / "Cargo.lock")
 
     def check(self, source, selections, origin=None, code="S2061", class_bound=True, message=None):
         if class_bound and not re.search(r"(?m)^class ", source):
