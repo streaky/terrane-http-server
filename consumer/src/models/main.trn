@@ -19,11 +19,8 @@ function model-error; declaration document-value, message string
 function type-name string; field document-value
     return text; (get; field, 'type')
 
-# Collection metadata uses canonical prefixes. Remove one layer at a time:
-# string indexing/slicing is not available in Terrane.
 function collection-item-kind string; kind ref string, prefix string
-    return rust
-        kind[prefix.len()..].to_owned()
+    return kind.trim.start; prefix
 
 function short-name string; identity string
     pieces = identity.split; '::'
