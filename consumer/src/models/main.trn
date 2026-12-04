@@ -17,11 +17,13 @@ function model-error; declaration document-value, message string
     throw (instance consumer-error; declaration, message)
 
 function type-name string; field document-value
-    raw = text; (get; field, 'type')
-    if (raw.contains.start; 'list of ')
-        item = raw.replace; 'list of ', ''
-        return 'list of ' + (item.replace; ' ', '')
-    return raw.replace; ' ', ''
+    return text; (get; field, 'type')
+
+# Collection metadata uses canonical prefixes. Remove one layer at a time:
+# string indexing/slicing is not available in Terrane.
+function collection-item-kind string; kind ref string, prefix string
+    return rust
+        kind[prefix.len()..].to_owned()
 
 function short-name string; identity string
     pieces = identity.split; '::'
@@ -139,14 +141,14 @@ function model-field-schema document-value throws consumer-error; kind string, d
         return type-schema; 'number'
     if kind == 'bool'
         return type-schema; 'boolean'
-    if (kind.contains.start; 'mapofstring,')
-        item-kind = kind.replace; 'mapofstring,', ''
+    if (kind.contains.start; 'map of string, ')
+        item-kind = collection-item-kind; kind, 'map of string, '
         entries = instance document-map-entries;
         entries.append; 'type', (make-document-string; 'object')
         entries.append; 'additionalProperties', (model-field-schema; item-kind, declarations, field)
         return object-value; entries, field
     if (kind.contains.start; 'list of ')
-        item-kind = kind.replace; 'list of ', ''
+        item-kind = collection-item-kind; kind, 'list of '
         items = instance document-map-entries;
         items.append; 'type', (make-document-string; 'array')
         item-schema = model-field-schema; item-kind, declarations, field
@@ -287,7 +289,7 @@ function decode-field string throws consumer-error; engine ref template-engine, 
 
 function decode-assignment string throws consumer-error; engine ref template-engine, kind string, member string, index int, declarations document-value, field document-value, indent string
     if (kind.contains.start; 'list of ')
-        item = kind.replace; 'list of ', ''
+        item = collection-item-kind; kind, 'list of '
         item-class = item
         if is-model; item, declarations
             item-class = model-alias; (text; (get; (class-record; item, declarations), 'identity'))
@@ -345,7 +347,7 @@ function encode-field string throws consumer-error; engine ref template-engine, 
     return '    entries.append; ' + (source-quote; wire) + ', ' + (encode-expression; base, ('value.' + member), declarations, field) + "\n"
 
 function encode-list-field string throws consumer-error; engine ref template-engine, kind string, expression string, wire string, index int, declarations document-value, field document-value, indent string
-    item = kind.replace; 'list of ', ''
+    item = collection-item-kind; kind, 'list of '
     item-expression = expression + '[item-index' + index + ']'
     values map of string, template-value = map;
     values.set; 'indent', (text-value; indent)

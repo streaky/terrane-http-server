@@ -18,7 +18,7 @@ from /http-server-consumer/documents import
     operation-documentation, declaration-documentation
 from /http-server-consumer/models import
     is-codec-model, model-reference, model-schemas, model-codecs, model-encoder,
-    model-decoder
+    model-decoder, is-model, class-record
 from /http-server-consumer/examples import declaration-examples
 from /http-server-consumer/formats import
     response-policy, read-response-policy, selected-response-policy,
@@ -305,7 +305,7 @@ function make-operation operation throws consumer-error; declaration document-va
             type-kind = text; (get; parameter, 'type_kind')
             nullable-query = query-meta.kind != 'none' and type-kind == 'optional-scalar' and (kind == 'string|none' or kind == 'none|string')
             if nullable-query
-                if (text; (get; default, 'kind')) != 'none'
+                if default.kind == 'none' or (text; (get; default, 'kind')) != 'none'
                     fail; record, 'optional HTTP string queries must declare a default of none'
                 kind = 'string'
             else if type-kind != 'scalar' or (kind != 'string' and kind != 'int' and kind != 'bool')
@@ -350,11 +350,7 @@ function make-operation operation throws consumer-error; declaration document-va
             if examples.kind != 'none'
                 parameter-entries.append; 'examples', examples
             parameter-schema-entries = instance document-map-entries;
-            if nullable-query
-                alternatives = list; (type-schema; wire-kind), (type-schema; 'null')
-                parameter-schema-entries.append; 'anyOf', (list-value; alternatives, record)
-            else
-                parameter-schema-entries.append; 'type', (make-document-string; wire-kind)
+            parameter-schema-entries.append; 'type', (make-document-string; wire-kind)
             initial = source-quote; ''
             if kind == 'int'
                 initial = '0'
@@ -452,8 +448,16 @@ function make-operation operation throws consumer-error; declaration document-va
         if result-none
             if method != 'HEAD' or success.kind != 'none'
                 fail; declaration, 'HTTP 200 schema does not match the bodyless result'
-        else if success.kind == 'none' or (not result-document and (success.kind != result-kind or success.shape != 'single'))
+        else if success.kind == 'none' or (not result-document and success.shape != 'single')
             fail; declaration, 'HTTP 200 schema does not match the handler result'
+        else if not result-document
+            schema-matches = success.kind == result-kind
+            if result-model and (is-model; success.kind, declarations)
+                declared-class = class-record; success.kind, declarations
+                result-class = class-record; result-kind, declarations
+                schema-matches = (text; (get; declared-class, 'identity')) == (text; (get; result-class, 'identity'))
+            if not schema-matches
+                fail; declaration, 'HTTP 200 schema does not match the handler result'
     if method == 'HEAD' or result-none
         if result-description == ''
             result-description = 'Response headers only; no response body'
@@ -606,23 +610,33 @@ class mounted-group
 
 function openapi-source string throws consumer-error; engine ref template-engine, operations list of operation, groups list of mounted-group, declarations document-value
     indices map of string, int = map;
+    for item in operations
+        if item.documented
+            indices.set; item.owner, 0
     parameters-source string = ''
     active-source string = ''
     all-source string = ''
+    automatic-source string = ''
+    has-automatic-schema bool = false
     for index in (range; 0, groups.length)
         group = groups[index]
+        if group.documented and not group.manual
+            has-automatic-schema = true
+        if (indices.get.checked; group.identity) == none
+            continue
         indices.set; group.identity, index
-        if index > 0
+        if parameters-source != ''
             parameters-source = parameters-source + ', '
             active-source = active-source + ', '
             all-source = all-source + ', '
-        parameters-source = parameters-source + '_show' + index + ' bool'
-        if group.documented
-            active-source = active-source + '(app.has-documented-mount; ' + (source-quote; group.identity) + ')'
-            all-source = all-source + 'true'
+            automatic-source = automatic-source + ', '
+        parameters-source = parameters-source + 'show' + index + ' bool'
+        active-source = active-source + '(app.has-documented-mount; ' + (source-quote; group.identity) + ')'
+        all-source = all-source + 'true'
+        if group.manual
+            automatic-source = automatic-source + 'false'
         else
-            active-source = active-source + 'false'
-            all-source = all-source + 'false'
+            automatic-source = automatic-source + 'true'
     source string = ''
     path-names list of string = list
     for current in operations
@@ -643,7 +657,7 @@ function openapi-source string throws consumer-error; engine ref template-engine
                     method-key-json = encode-document; (make-document-string; (method-key; item.method, declarations)), declarations
                     schema-json = encode-document; (item.schema.to-document;), declarations
                     method-source = source-quote; (method-key-json + ':' + schema-json)
-                    source = source + '    if _show' + owner-index + "\n        methods = append-openapi-member; move methods, " + method-source + "\n"
+                    source = source + '    if show' + owner-index + "\n        methods = append-openapi-member; move methods, " + method-source + "\n"
         key-json = encode-document; (make-document-string; current.mounted-path), declarations
         key-source = source-quote; (key-json + ':{')
         source = source + "    if methods != ''\n        paths = append-openapi-member; move paths, (" + key-source + " + methods + '}}')\n"
@@ -661,6 +675,8 @@ function openapi-source string throws consumer-error; engine ref template-engine
     openapi-values.set; 'parameters', (text-value; parameters-source)
     openapi-values.set; 'active-arguments', (text-value; active-source)
     openapi-values.set; 'all-arguments', (text-value; all-source)
+    openapi-values.set; 'has-automatic-schema', (bool-value; has-automatic-schema)
+    openapi-values.set; 'automatic-arguments', (text-value; automatic-source)
     return render-code; engine, 'http/openapi-json.trn.tpl', openapi-values
 
 function mount-source string; group mounted-group, index int
@@ -691,12 +707,10 @@ function mount-annotated-source string; groups list of mounted-group
                     seen = true
             if not seen
                 schema-prefixes.append; group.prefix
-    if code == ''
-        return ''
     if schema-prefixes.length > 0
-        code = code + "    schema = mounted-openapi-json; app\n"
+        code = code + "    schema = automatic-openapi-json;\n"
         for prefix in schema-prefixes
-            code = code + '    app = app.mount; ' + (source-quote; prefix) + ", (instance openapi-controller; schema)\n"
+            code = code + '    app = app.mount-openapi; ' + (source-quote; prefix) + ", schema\n"
     return "\npublic function mount-annotated application; app application\n" + code + "    return app\n"
 
 function generate string throws consumer-error; request document-value

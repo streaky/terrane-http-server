@@ -194,9 +194,11 @@ OPTIONS, typed scalar and model request/response values, JSON/YAML/XML response 
 handlers, static directories, authored examples, Markdown descriptions, and OpenAPI
 generation. HEAD suppresses the body while preserving representation metadata;
 metadata-only handlers may provide a known length without retrieving a body. The
-catalog demo shares one seeded in-memory store across requests. Dependency/state
-injection, general middleware, and declarative authentication metadata remain
-outside the annotation consumer. Applications use typed Terrane APIs rather
+catalog demo shares one seeded in-memory store across requests. To supply application
+state yourself, mark a group `manual = true` and pass the initialized controller to
+its generated `mount-<class>` function. After mounting the desired groups, use
+`publish-openapi` to serve their combined reference. The consumer does not provide a
+dependency injection container, general middleware, or declarative authentication. Applications use typed Terrane APIs rather
 than native extractor traits, service types, lifetimes, or borrowing.
 
 Implementation helpers prefer ordinary Terrane, including small, short-lived value

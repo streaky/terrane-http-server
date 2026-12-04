@@ -19,18 +19,12 @@ public function openapi-json string;
 private function mounted-openapi-json string; _app ref application
     return openapi-json;
 {% endif %}
-private class openapi-controller implements controller
-    private schema string
-
-    function construct; schema string
-        this.schema = move schema
-
-    consuming function routes routes; registered-routes routes
-        return registered-routes.endpoint; (instance http-method::get;), '/openapi.json', this.openapi-handler
-
-    async function openapi-handler wire-response; _request incoming-request
-        return encoded-response; 200, 'application/json', this.schema
+{% if data.has-automatic-schema %}private function automatic-openapi-json string;
+{% if data.has-paths %}    return render-openapi; {{ data.automatic-arguments }}
+{% else %}    return openapi-json;
+{% endif %}
+{% endif %}
 
 public function publish-openapi application; app application
     schema = mounted-openapi-json; app
-    return app.mount; '/', (instance openapi-controller; move schema)
+    return app.mount-openapi; '/', move schema

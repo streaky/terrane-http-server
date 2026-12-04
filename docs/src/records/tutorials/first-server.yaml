@@ -63,6 +63,14 @@ documentation:
 
                 [terrane-dependencies.streaky.http-server]
                 path = "../http-server"
+
+                [consumers.http]
+                tool = "streaky/http-server::http"
+                declarations = [
+                  "/hello-http::site-api",
+                  "/hello-http::site-api::home",
+                  "/hello-http::site-api::about",
+                ]
             - path: src/site.trn
               language: terrane
               source: |-
@@ -71,7 +79,7 @@ documentation:
                 from /streaky/http-server import api
                 from /streaky/http-server/annotations import route-group, endpoint
 
-                @[route-group; prefix = '/']
+                @[route-group; prefix = '/site', manual = true]
                 class site-api uses api
                     @[endpoint; method = 'GET|HEAD', path = '/']
                     async function home string;
@@ -86,11 +94,12 @@ documentation:
                 namespace hello-http
 
                 from /streaky/http-server import create-application
+                from /generated/http-server import mount-site-api
                 from /core/errors import throwable
 
                 async function main none throws throwable;
                     app = create-application;
-                    app = app.mount-annotated; '/site', (instance site-api;)
+                    app = mount-site-api; move app, (instance site-api;)
                     app = app.static-directory; '/static', 'public'
                     await app.serve;
                     return none
@@ -115,9 +124,10 @@ documentation:
             metadata inside a `route-group`. The consumer generates route
             adapters from the selected declarations, so there is no `controller`
             implementation or manual routes builder. `GET|HEAD` on `home`
-            exposes both methods at `/`; HEAD suppresses the body. The `about`
-            method is GET-only. Mounting the API class at `/site` places these
-            endpoints under that prefix. Static content is mounted separately.
+            registers both methods on the group-relative `/`; HEAD suppresses the body. The `about`
+            method is GET-only. The `manual` group generates `mount-site-api`, so
+            the application supplies the instance. The declared `/site` prefix places
+            its endpoints at `/site` and `/site/about`. Static content is mounted separately.
       sections: []
     - id: run-and-request
       title: Run the server and make requests
@@ -151,7 +161,7 @@ documentation:
           target: null
           timeout-ms: null
           source: |-
-            curl -sS http://127.0.0.1:3000/
+            curl -sS http://127.0.0.1:3000/site
           response:
             kind: stdout
             language: text
@@ -179,7 +189,7 @@ documentation:
           markdown: null
         - type: markdown
           markdown: |-
-            `/about` exercises the second text handler. A missing route is
+            `/site/about` exercises the second text handler. A missing route is
             handled by the router because no annotated endpoint matches it.
             Static paths are resolved against `public` from the process's
             working directory, which is why these commands start in the project
