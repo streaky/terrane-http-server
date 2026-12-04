@@ -17,7 +17,7 @@ from /http-server-consumer/documents import
     object-value, list-value, encode-document, type-schema, source-quote,
     operation-documentation, declaration-documentation
 from /http-server-consumer/models import
-    is-model, model-reference, model-schemas, model-codecs, model-encoder,
+    is-codec-model, model-reference, model-schemas, model-codecs, model-encoder,
     model-decoder
 from /http-server-consumer/examples import declaration-examples
 from /http-server-consumer/formats import
@@ -25,6 +25,9 @@ from /http-server-consumer/formats import
     read-request-policy, request-format-list-source, form-body-schema,
     format-list-source, xml-response-schema, format-media-type
 from /http-server-consumer/overview import api-info
+from /http-server-consumer/responses import
+    response-spec, response-specs, declared-schema, status-response, has-status,
+    response-description, response-with-content
 
 function template-operations list of template-value throws consumer-error; operations list of operation, owner string
     values list of template-value = list
@@ -40,13 +43,11 @@ function template-operations list of template-value throws consumer-error; opera
         values.append; (template-object-value; fields)
     return values
 
-function controller-source string throws consumer-error; engine ref template-engine, name string, owner string, source-type string, operations list of operation, documented bool
+function controller-source string throws consumer-error; engine ref template-engine, name string, owner string, source-type string, operations list of operation
     values map of string, template-value = map;
     values.set; 'name', (text-value; name)
-    values.set; 'owner', (bool-value; owner != '')
     values.set; 'source-type', (text-value; source-type)
     values.set; 'operations', (template-list-value; (template-operations; operations, owner))
-    values.set; 'documented', (bool-value; documented)
     return render-code; engine, 'http/controller-source.trn.tpl', values
 
 class operation
@@ -164,16 +165,6 @@ function default-json document-value throws consumer-error; value document-value
         return result.value
     return make-document-bool; (text; raw) == 'true'
 
-function response-description document-value throws consumer-error; description string, origin document-value
-    entries = instance document-map-entries;
-    entries.append; 'description', (make-document-string; description)
-    return (object-value; entries, origin)
-
-function response-with-content document-value throws consumer-error; description string, content document-value, origin document-value
-    entries = instance document-map-entries;
-    entries.append; 'description', (make-document-string; description)
-    entries.append; 'content', content
-    return (object-value; entries, origin)
 
 function route-group-record document-value throws consumer-error; declarations document-value, identity string, declaration document-value
     for index in (range; 0, (declarations.length;))
@@ -225,7 +216,7 @@ function make-operation operation throws consumer-error; declaration document-va
     result-document = is-document; result-kind
     result-model = false
     if not result-none
-        result-model = is-model; result-kind, declarations
+        result-model = is-codec-model; result-kind, declarations
     if result-kind != 'string' and result-kind != 'int' and result-kind != 'bool' and not result-document and not result-model and not result-none
         fail; declaration, 'HTTP result must be a scalar, document-value, none, void, or a selected Terrane model class'
     content-type = metadata-string; metadata, 'content-type', declaration
@@ -255,6 +246,14 @@ function make-operation operation throws consumer-error; declaration document-va
     entries.append; 'operationId', (make-document-string; operation-id)
     entries.append; 'summary', (make-document-string; summary)
     entries.append; 'description', (make-document-string; description)
+    tags = get; (get; metadata, 'tags'), 'value'
+    if (tags.length;) > 0
+        tag-values list of document-value = list
+        for tag-index in (range; 0, (tags.length;))
+            tag-values.append; (scalar; (at; tags, tag-index))
+        entries.append; 'tags', (list-value; tag-values, declaration)
+    if (truth; (scalar; (get; metadata, 'deprecated')))
+        entries.append; 'deprecated', (make-document-bool; true)
     parameter-values list of document-value = list
     adapter = '    async function adapt-handler' + index + " wire-response throws throwable; request incoming-request\n"
     arguments string = ''
@@ -294,22 +293,37 @@ function make-operation operation throws consumer-error; declaration document-va
         arguments = arguments + variable
         default = get; parameter, 'default'
         if body-meta.kind != 'none'
-            if body-index != -1 or (not (is-document; kind) and not (is-model; kind, declarations)) or default.kind != 'none'
+            if body-index != -1 or (not (is-document; kind) and not (is-codec-model; kind, declarations)) or default.kind != 'none'
                 fail; record, 'HTTP body requires one document-value or selected Terrane model parameter without a default'
             input-policy = read-request-policy; body-meta, record
-            if is-model; kind, declarations
+            if is-codec-model; kind, declarations
                 for input-format in input-policy.formats
                     if input-format == 'form'
                         fail; record, 'HTTP form bodies require a document-value parameter'
             body-index = parameter-index
         else
-            if (text; (get; parameter, 'type_kind')) != 'scalar' or (kind != 'string' and kind != 'int' and kind != 'bool')
+            type-kind = text; (get; parameter, 'type_kind')
+            nullable-query = query-meta.kind != 'none' and type-kind == 'optional-scalar' and (kind == 'string|none' or kind == 'none|string')
+            if nullable-query
+                if (text; (get; default, 'kind')) != 'none'
+                    fail; record, 'optional HTTP string queries must declare a default of none'
+                kind = 'string'
+            else if type-kind != 'scalar' or (kind != 'string' and kind != 'int' and kind != 'bool')
                 fail; record, 'HTTP path/query parameters must be canonical string, int, or bool scalars'
             location = 'query'
             transport-meta = query-meta
             if path-meta.kind != 'none'
                 location = 'path'
                 transport-meta = path-meta
+            wire-kind = schema-type; kind
+            if location == 'query'
+                override-kind = metadata-string; query-meta, 'schema-type', record
+                if override-kind != ''
+                    if kind != 'string' or (override-kind != 'string' and override-kind != 'integer' and override-kind != 'number' and override-kind != 'boolean')
+                        fail; record, 'HTTP query schema-type requires a string parameter and string, integer, number, or boolean schema'
+                    if override-kind != 'string' and not nullable-query and default.kind != 'none'
+                        fail; record, 'HTTP query schema-type cannot override a string default'
+                    wire-kind = override-kind
             wire-name = metadata-string; transport-meta, 'name', record
             if wire-name == ''
                 wire-name = name
@@ -336,17 +350,24 @@ function make-operation operation throws consumer-error; declaration document-va
             if examples.kind != 'none'
                 parameter-entries.append; 'examples', examples
             parameter-schema-entries = instance document-map-entries;
-            parameter-schema-entries.append; 'type', (make-document-string; (schema-type; kind))
+            if nullable-query
+                alternatives = list; (type-schema; wire-kind), (type-schema; 'null')
+                parameter-schema-entries.append; 'anyOf', (list-value; alternatives, record)
+            else
+                parameter-schema-entries.append; 'type', (make-document-string; wire-kind)
             initial = source-quote; ''
             if kind == 'int'
                 initial = '0'
             else if kind == 'bool'
                 initial = 'false'
-            if optional
+            if optional and not nullable-query
                 initial = default-source; default, kind, record
                 parameter-schema-entries.append; 'default', (default-json; default, kind, record)
             parameter-entries.append; 'schema', (object-value; parameter-schema-entries, record)
             parameter-values.append; (object-value; parameter-entries, record)
+            if nullable-query
+                adapter = adapter + '        ' + variable + ' = request.query-value; ' + (source-quote; wire-name) + "\n"
+                continue
             adapter = adapter + '        ' + variable + ' ' + kind + ' = ' + initial + "\n        raw-value" + parameter-index + ' = request.' + location + '-value; ' + (source-quote; wire-name) + "\n        if raw-value" + parameter-index + " != none\n"
             if kind == 'string'
                 adapter = adapter + '            ' + variable + ' = raw-value' + parameter-index + "\n"
@@ -381,7 +402,7 @@ function make-operation operation throws consumer-error; declaration document-va
         request-policy = read-request-policy; body-meta, declaration
         request-explicit = request-policy.explicit
         body-schema = object-value; (instance document-map-entries;), declaration
-        if (is-model; body-kind, declarations)
+        if (is-codec-model; body-kind, declarations)
             decoder = model-decoder; body-kind, declarations
             if request-policy.explicit
                 adapter = adapter + "        try\n            body-value = await request.document-body; " + (request-format-list-source; request-policy) + "\n        catch http-error as error\n            throw error\n        catch\n            return validation-response; 'Invalid request body'\n"
@@ -418,16 +439,33 @@ function make-operation operation throws consumer-error; declaration document-va
         entries.append; 'requestBody', (object-value; request-entries, declaration)
     response-entries = instance document-map-entries;
     result-description = operation-documentation; declaration, true
+    specs = response-specs; declaration
+    success = instance response-spec;
+    for spec in specs
+        if spec.status == '200'
+            success = spec
+    if success.status != ''
+        if success.description != ''
+            result-description = success.description
+        if success.media != '' and success.media != content-type
+            fail; declaration, 'HTTP 200 schema content-type must match the endpoint content-type'
+        if result-none
+            if method != 'HEAD' or success.kind != 'none'
+                fail; declaration, 'HTTP 200 schema does not match the bodyless result'
+        else if success.kind == 'none' or (not result-document and (success.kind != result-kind or success.shape != 'single'))
+            fail; declaration, 'HTTP 200 schema does not match the handler result'
     if method == 'HEAD' or result-none
         if result-description == ''
             result-description = 'Response headers only; no response body'
         if method == 'HEAD'
             response-entries.append; '200', (response-description; result-description, declaration)
-        if result-none
+        if result-none and not (has-status; specs, '204')
             response-entries.append; '204', (response-description; result-description, declaration)
     else
         response-schema = object-value; (instance document-map-entries;), declaration
-        if result-model
+        if success.status != ''
+            response-schema = declared-schema; success, declarations, declaration
+        else if result-model
             response-schema = model-reference; result-kind, declarations
         else if not result-document
             response-schema = type-schema; (schema-type; result-kind)
@@ -453,14 +491,19 @@ function make-operation operation throws consumer-error; declaration document-va
         if result-description == ''
             result-description = 'Successful response'
         response-entries.append; '200', (response-with-content; result-description, content-value, declaration)
-    response-entries.append; '422', (response-description; 'Request validation failed', declaration)
-    if request-explicit
+    if not (has-status; specs, '422')
+        response-entries.append; '422', (response-description; 'Request validation failed', declaration)
+    if request-explicit and not (has-status; specs, '415')
         response-entries.append; '415', (response-description; 'Unsupported request media type', declaration)
-    if negotiated
+    if negotiated and not (has-status; specs, '406')
         response-entries.append; '406', (response-description; 'No enabled response representation satisfies Accept', declaration)
-    response-entries.append; '500', (response-description; 'Handler or response construction failed', declaration)
-    if result-optional
+    if not (has-status; specs, '500')
+        response-entries.append; '500', (response-description; 'Handler or response construction failed', declaration)
+    if result-optional and not (has-status; specs, '204')
         response-entries.append; '204', (response-description; 'No returned body', declaration)
+    for spec in specs
+        if spec.status != '200'
+            response-entries.append; spec.status, (status-response; spec, declarations, declaration, method == 'HEAD')
     response-entries.append; 'default', (response-description; 'Response status/headers may be overridden; HTTP errors may also occur', declaration)
     entries.append; 'responses', (object-value; response-entries, declaration)
     schema = object-value; entries, declaration
@@ -545,6 +588,117 @@ function validate-api-source throws consumer-error; declaration document-value
     if not has-request or not has-response
         fail; declaration, 'HTTP route-group classes must provide api request/response fields; use api'
 
+class mounted-group
+    identity string
+    mount-name string
+    prefix string
+    manual bool
+    documented bool
+    static-source string
+
+    function construct; identity string, mount-name string, prefix string, manual bool, documented bool, static-source string
+        this.identity = identity
+        this.mount-name = mount-name
+        this.prefix = prefix
+        this.manual = manual
+        this.documented = documented
+        this.static-source = static-source
+
+function openapi-source string throws consumer-error; engine ref template-engine, operations list of operation, groups list of mounted-group, declarations document-value
+    indices map of string, int = map;
+    parameters-source string = ''
+    active-source string = ''
+    all-source string = ''
+    for index in (range; 0, groups.length)
+        group = groups[index]
+        indices.set; group.identity, index
+        if index > 0
+            parameters-source = parameters-source + ', '
+            active-source = active-source + ', '
+            all-source = all-source + ', '
+        parameters-source = parameters-source + '_show' + index + ' bool'
+        if group.documented
+            active-source = active-source + '(app.has-documented-mount; ' + (source-quote; group.identity) + ')'
+            all-source = all-source + 'true'
+        else
+            active-source = active-source + 'false'
+            all-source = all-source + 'false'
+    source string = ''
+    path-names list of string = list
+    for current in operations
+        if not current.documented
+            continue
+        seen bool = false
+        for previous in path-names
+            if previous == current.mounted-path
+                seen = true
+        if seen
+            continue
+        path-names.append; current.mounted-path
+        source = source + "    methods = ''\n"
+        for item in operations
+            if item.documented and item.mounted-path == current.mounted-path
+                owner-index = indices.get.checked; item.owner
+                if owner-index != none
+                    method-key-json = encode-document; (make-document-string; (method-key; item.method, declarations)), declarations
+                    schema-json = encode-document; (item.schema.to-document;), declarations
+                    method-source = source-quote; (method-key-json + ':' + schema-json)
+                    source = source + '    if _show' + owner-index + "\n        methods = append-openapi-member; move methods, " + method-source + "\n"
+        key-json = encode-document; (make-document-string; current.mounted-path), declarations
+        key-source = source-quote; (key-json + ':{')
+        source = source + "    if methods != ''\n        paths = append-openapi-member; move paths, (" + key-source + " + methods + '}}')\n"
+    info-json = encode-document; (api-info; declarations), declarations
+    component-entries = instance document-map-entries;
+    component-entries.append; 'schemas', (model-schemas; declarations)
+    components-json = encode-document; (object-value; component-entries, declarations), declarations
+    start = '{"openapi":"3.1.0","info":' + info-json + ',"servers":[{"url":"/"}],"paths":{'
+    end = '},"components":' + components-json + '}'
+    openapi-values map of string, template-value = map;
+    openapi-values.set; 'has-paths', (bool-value; source != '')
+    openapi-values.set; 'document-start', (text-value; (source-quote; start))
+    openapi-values.set; 'document-end', (text-value; (source-quote; end))
+    openapi-values.set; 'paths-source', (text-value; source)
+    openapi-values.set; 'parameters', (text-value; parameters-source)
+    openapi-values.set; 'active-arguments', (text-value; active-source)
+    openapi-values.set; 'all-arguments', (text-value; all-source)
+    return render-code; engine, 'http/openapi-json.trn.tpl', openapi-values
+
+function mount-source string; group mounted-group, index int
+    signature = "\nfunction "
+    if group.manual
+        signature = "\npublic function "
+    code = signature + group.mount-name + ' application; app application, source route-source' + index + "\n"
+    adapter = ', (instance annotated-group' + index + '; move source)'
+    prefix = source-quote; group.prefix
+    if group.documented
+        code = code + '    app = app.mount-documented; ' + prefix + adapter + ', ' + (source-quote; group.identity) + "\n"
+    else
+        code = code + '    app = app.mount; ' + prefix + adapter + "\n"
+    return code + group.static-source + "    return app\n"
+
+function mount-annotated-source string; groups list of mounted-group
+    code string = ''
+    schema-prefixes list of string = list
+    for index in (range; 0, groups.length)
+        group = groups[index]
+        if group.manual
+            continue
+        code = code + '    app = ' + group.mount-name + '; move app, (instance route-source' + index + ";)\n"
+        if group.documented
+            seen bool = false
+            for prefix in schema-prefixes
+                if prefix == group.prefix
+                    seen = true
+            if not seen
+                schema-prefixes.append; group.prefix
+    if code == ''
+        return ''
+    if schema-prefixes.length > 0
+        code = code + "    schema = mounted-openapi-json; app\n"
+        for prefix in schema-prefixes
+            code = code + '    app = app.mount; ' + (source-quote; prefix) + ", (instance openapi-controller; schema)\n"
+    return "\npublic function mount-annotated application; app application\n" + code + "    return app\n"
+
 function generate string throws consumer-error; request document-value
     engine = make-code-engine;
     declarations = get; request, 'declarations'
@@ -562,6 +716,8 @@ function generate string throws consumer-error; request document-value
             if metadata.kind != 'none'
                 groups.append; declaration
     policies map of string, response-policy = map
+    mounted-groups list of mounted-group = list
+    manual-names list of string = list
     imports string = ''
     for index in (range; 0, groups.length)
         group = groups[index]
@@ -573,11 +729,18 @@ function generate string throws consumer-error; request document-value
         validate-api-source; group
         prefix = metadata-string; metadata, 'prefix', group
         route-shape; prefix, group
-        for previous-index in (range; 0, index)
-            previous = groups[previous-index]
-            previous-meta = annotation-payload; previous, 'route-group', '/streaky/http-server/annotations'
-            if (metadata-string; previous-meta, 'prefix', previous) == prefix
-                fail; group, 'duplicate HTTP route-group mount prefix'
+        manual = truth; (scalar; (get; metadata, 'manual'))
+        documented = truth; (scalar; (get; metadata, 'document'))
+        mount-name = 'register-annotated-group' + index
+        if manual
+            mount-name = 'mount-' + pieces[1]
+            if mount-name == 'mount-annotated'
+                fail; group, 'manual HTTP route-group mount name conflicts with mount-annotated'
+            for previous in manual-names
+                if previous == mount-name
+                    fail; group, 'duplicate manual HTTP route-group mount name'
+            manual-names.append; mount-name
+        mounted-groups.append; (instance mounted-group; identity, mount-name, prefix, manual, documented, (static-directory-source; group, prefix))
     if endpoints.length == 0
         fail; request, 'HTTP consumer requires at least one annotated endpoint'
     operations list of operation = list
@@ -605,58 +768,14 @@ function generate string throws consumer-error; request document-value
     generated-values.set; 'imports', (text-value; imports)
     generated-values.set; 'model-codecs', (text-value; (model-codecs; engine, declarations))
     generated = render-code; engine, 'http/preamble.trn.tpl', generated-values
-    paths-entries = instance document-map-entries;
-    path-names list of string = list
-    for current in operations
-        seen bool = false
-        for previous in path-names
-            if previous == current.mounted-path
-                seen = true
-        if current.documented and not seen
-            path-names.append; current.mounted-path
-            method-entries = instance document-map-entries;
-            for item in operations
-                if item.documented and item.mounted-path == current.mounted-path
-                    method-entries.append; (method-key; item.method, request), (item.schema.to-document;)
-            paths-entries.append; current.mounted-path, (object-value; method-entries, request)
-    path-value = object-value; paths-entries, request
-    info-value = api-info; declarations
-    server-entries = instance document-map-entries;
-    server-entries.append; 'url', (make-document-string; '/')
-    server-value = object-value; server-entries, request
-    server-values list of document-value = list
-    server-values.append; server-value
-    servers-value = list-value; server-values, request
-    component-entries = instance document-map-entries;
-    component-entries.append; 'schemas', (model-schemas; declarations)
-    components-value = object-value; component-entries, request
-    openapi-entries = instance document-map-entries;
-    openapi-entries.append; 'openapi', (make-document-string; '3.1.0')
-    openapi-entries.append; 'info', info-value
-    openapi-entries.append; 'servers', servers-value
-    openapi-entries.append; 'paths', path-value
-    openapi-entries.append; 'components', components-value
-    openapi-value = object-value; openapi-entries, request
-    encoded-openapi = encode-document; openapi-value, request
-    openapi-values map of string, template-value = map;
-    openapi-values.set; 'source', (text-value; (source-quote; encoded-openapi))
-    generated = generated + (render-code; engine, 'http/openapi-json.trn.tpl', openapi-values)
+    generated = generated + (openapi-source; engine, operations, mounted-groups, declarations)
     validation-values map of string, template-value = map;
     generated = generated + (render-code; engine, 'http/validation-response.trn.tpl', validation-values)
-    for index in (range; 0, groups.length)
-        group = groups[index]
-        owner = text; (get; group, 'identity')
-        metadata = annotation-payload; group, 'route-group', '/streaky/http-server/annotations'
-        documented = truth; (scalar; (get; metadata, 'document'))
-        generated = generated + (controller-source; engine, 'annotated-group' + index, owner, 'route-source' + index, operations, documented)
-    generated = generated + "\npublic function mount-annotated application; app application\n"
-    for index in (range; 0, groups.length)
-        group = groups[index]
-        metadata = annotation-payload; group, 'route-group', '/streaky/http-server/annotations'
-        prefix = metadata-string; metadata, 'prefix', group
-        generated = generated + '    app = app.mount; ' + (source-quote; prefix) + ', (instance annotated-group' + index + '; (instance route-source' + index + ";))\n"
-        generated = generated + (static-directory-source; group, prefix)
-    generated = generated + "    return app\n"
+    for index in (range; 0, mounted-groups.length)
+        mounted = mounted-groups[index]
+        generated = generated + (controller-source; engine, 'annotated-group' + index, mounted.identity, 'route-source' + index, operations)
+        generated = generated + (mount-source; mounted, index)
+    generated = generated + (mount-annotated-source; mounted-groups)
     return generated
 
 function main;

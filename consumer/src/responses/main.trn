@@ -1,0 +1,109 @@
+namespace http-server-consumer/responses
+
+from /core/build/consumer import get, at, text, consumer-error
+from /core/collections import list, range
+from /core/documents import document-value, document-map-entries, make-document-string
+from /http-server-consumer/documents import object-value, type-schema
+from /http-server-consumer/formats import named-xml-schema
+from /http-server-consumer/models import model-field-schema
+
+class response-spec
+    status string = ''
+    kind string = ''
+    shape string = ''
+    media string = ''
+    description string = ''
+
+function has-status bool; specs ref (list of response-spec), status string
+    for index in (range; 0, specs.length)
+        if specs[index].status == status
+            return true
+    return false
+
+function response-specs list of response-spec throws consumer-error; declaration document-value
+    specs list of response-spec = list
+    applications = get; declaration, 'annotations'
+    for index in (range; 0, (applications.length;))
+        application = at; applications, index
+        if (text; (get; application, 'identity')) == '/streaky/http-server/annotations::response-schema'
+            spec = instance response-spec;
+            pairs = get; (get; application, 'payload'), 'value'
+            for pair-index in (range; 0, (pairs.length;))
+                pair = at; pairs, pair-index
+                key = text; (get; (at; pair, 0), 'value')
+                value = text; (get; (at; pair, 1), 'value')
+                switch key
+                    case 'status'
+                        spec.status = value
+                    case 'schema'
+                        # Builtin descriptors are qualified separately from model declarations.
+                        if value == ''
+                            spec.kind = 'none'
+                        else
+                            spec.kind = value.replace; '/core/types::', ''
+                    case 'shape'
+                        spec.shape = value
+                    case 'content-type'
+                        spec.media = value
+                    case 'description'
+                        spec.description = value
+            status = spec.status
+            if status.length != 3 or not ((status.contains.start; '2') or (status.contains.start; '3') or (status.contains.start; '4') or (status.contains.start; '5'))
+                throw (instance consumer-error; declaration, 'HTTP response schema status must be between 200 and 599')
+            if has-status; specs, status
+                throw (instance consumer-error; declaration, ('duplicate HTTP response schema status: ' + status))
+            if spec.shape != 'single' and spec.shape != 'array' and spec.shape != 'map'
+                throw (instance consumer-error; declaration, 'HTTP response schema shape must be single, array, or map')
+            if spec.media != '' and spec.media != 'application/json' and spec.media != 'text/plain' and spec.media != 'text/html'
+                throw (instance consumer-error; declaration, 'HTTP response schema content-type must be application/json, text/plain, or text/html')
+            if spec.kind == 'none'
+                if spec.media != '' or spec.shape != 'single'
+                    throw (instance consumer-error; declaration, 'bodyless HTTP response schemas cannot specify a shape or content-type')
+            else if spec.status == '204' or spec.status == '205' or spec.status == '304'
+                throw (instance consumer-error; declaration, 'HTTP response status cannot carry a body: ' + spec.status)
+            if spec.media == 'text/plain' or spec.media == 'text/html'
+                if spec.kind != 'string' or spec.shape != 'single'
+                    throw (instance consumer-error; declaration, 'text HTTP response schemas must use a single string')
+            specs.append; spec
+    return specs
+
+function declared-schema document-value throws consumer-error; spec response-spec, declarations document-value, declaration document-value
+    schema = object-value; (instance document-map-entries;), declaration
+    if spec.kind != '/core/documents::document-value'
+        schema = model-field-schema; spec.kind, declarations, declaration
+    if spec.shape == 'single'
+        return schema
+    entries = instance document-map-entries;
+    if spec.shape == 'array'
+        entries.append; 'type', (make-document-string; 'array')
+        entries.append; 'items', (named-xml-schema; schema, 'item', declaration)
+    else
+        entries.append; 'type', (make-document-string; 'object')
+        entries.append; 'additionalProperties', schema
+    return object-value; entries, declaration
+
+function response-description document-value throws consumer-error; description string, origin document-value
+    entries = instance document-map-entries;
+    entries.append; 'description', (make-document-string; description)
+    return object-value; entries, origin
+
+function response-with-content document-value throws consumer-error; description string, content document-value, origin document-value
+    entries = instance document-map-entries;
+    entries.append; 'description', (make-document-string; description)
+    entries.append; 'content', content
+    return object-value; entries, origin
+
+function status-response document-value throws consumer-error; spec response-spec, declarations document-value, declaration document-value, head bool
+    description = spec.description
+    if description == ''
+        description = 'HTTP ' + spec.status + ' response'
+    if spec.kind == 'none' or head
+        return response-description; description, declaration
+    media = spec.media
+    if media == ''
+        media = 'application/json'
+    media-fields = instance document-map-entries;
+    media-fields.append; 'schema', (declared-schema; spec, declarations, declaration)
+    content = instance document-map-entries;
+    content.append; media, (object-value; media-fields, declaration)
+    return response-with-content; description, (object-value; content, declaration), declaration

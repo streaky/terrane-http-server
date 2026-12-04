@@ -34,14 +34,16 @@ public class application
     private websockets list of websocket-route
     private maximum-connections uint32 = 0
     private observation transport-observation|none = none
+    private documented-mounts list of string
 
-    private function construct; router native-router, address string, policy access-policy, websockets list of websocket-route, maximum uint32, observation transport-observation|none = none
+    private function construct; router native-router, address string, policy access-policy, websockets list of websocket-route, maximum uint32, observation transport-observation|none, documented-mounts list of string
         this.router = move router
         this.address = address
         this.policy = move policy
         this.websockets = move websockets
         this.maximum-connections = maximum
         this.observation = observation
+        this.documented-mounts = move documented-mounts
 
     consuming function mount application; prefix string, handler-controller controller
         registered-routes routes = instance routes; (native-router::new;)
@@ -52,7 +54,19 @@ public class application
             router = router.merge; move nested
         else
             router = router.nest; prefix, move nested
-        return instance application; move router, this.address, (move this.policy), (move this.websockets), this.maximum-connections, this.observation
+        return instance application; move router, this.address, (move this.policy), (move this.websockets), this.maximum-connections, this.observation, (move this.documented-mounts)
+
+    # Used by generated mounts and schema publishers; identities are canonical
+    # source declarations, not URL prefixes shared by unrelated controllers.
+    consuming function mount-documented application; prefix string, handler-controller controller, identity string
+        this.documented-mounts.append; identity
+        return this.mount; prefix, (move handler-controller)
+
+    function has-documented-mount bool; identity string
+        for mounted in this.documented-mounts
+            if mounted == identity
+                return true
+        return false
 
     # Low-level routes run before body extraction, allowing authorization and
     # admission to precede bounded reads without a second request representation.
@@ -76,7 +90,7 @@ public class application
             throw coercion-error
         registered = instance routes; (move this.router)
         registered = registered.endpoint; selected, path, handler
-        return instance application; (move registered.router), this.address, (move this.policy), (move this.websockets), this.maximum-connections, this.observation
+        return instance application; (move registered.router), this.address, (move this.policy), (move this.websockets), this.maximum-connections, this.observation, (move this.documented-mounts)
 
     # Apply to the final route tree, inside the network access policy.
     consuming function observe-transport application; observer function from string to none, capture-limit uint32 = 65536, capture-all bool = false
@@ -91,17 +105,17 @@ public class application
         service = serve-dir::new; directory
         router = move this.router
         router = router.nest_service; prefix, service
-        return instance application; move router, this.address, (move this.policy), (move this.websockets), this.maximum-connections, this.observation
+        return instance application; move router, this.address, (move this.policy), (move this.websockets), this.maximum-connections, this.observation, (move this.documented-mounts)
 
     consuming function with-address application; address string
         router = move this.router
-        return instance application; move router, address, (move this.policy), (move this.websockets), this.maximum-connections, this.observation
+        return instance application; move router, address, (move this.policy), (move this.websockets), this.maximum-connections, this.observation, (move this.documented-mounts)
 
     consuming function with-connection-limit application; maximum uint32
-        return instance application; (move this.router), this.address, (move this.policy), (move this.websockets), maximum, this.observation
+        return instance application; (move this.router), this.address, (move this.policy), (move this.websockets), maximum, this.observation, (move this.documented-mounts)
 
     consuming function configure application; config server-config
-        app application = instance application; (move this.router), config.address, (move this.policy), (move this.websockets), this.maximum-connections, this.observation
+        app application = instance application; (move this.router), config.address, (move this.policy), (move this.websockets), this.maximum-connections, this.observation, (move this.documented-mounts)
         index int = 0
         while index < config.static-directories.length
             mount = config.static-directories[index]
@@ -112,12 +126,12 @@ public class application
     consuming function allow-direct application; network string
         policy = move this.policy
         policy = policy.allow-direct; network
-        return instance application; (move this.router), this.address, move policy, (move this.websockets), this.maximum-connections, this.observation
+        return instance application; (move this.router), this.address, move policy, (move this.websockets), this.maximum-connections, this.observation, (move this.documented-mounts)
 
     consuming function allow-client application; network string
         policy = move this.policy
         policy = policy.allow-client; network
-        return instance application; (move this.router), this.address, move policy, (move this.websockets), this.maximum-connections, this.observation
+        return instance application; (move this.router), this.address, move policy, (move this.websockets), this.maximum-connections, this.observation, (move this.documented-mounts)
 
     function has-routes bool;
         return (this.router.has_routes;) or this.websockets.length > 0
@@ -177,7 +191,8 @@ public class application
 
 public function create-application application;
     websockets list of websocket-route = list;
-    return instance application; (native-router::new;), '127.0.0.1:3000', (instance access-policy;), move websockets, 0
+    documented-mounts list of string = list;
+    return instance application; (native-router::new;), '127.0.0.1:3000', (instance access-policy;), move websockets, 0, none, move documented-mounts
 
 private function apply-access-policy native-router; router native-router, direct-policy network-policy, client-policy network-policy
     middleware = async function native-response; request native-request, next middleware-next

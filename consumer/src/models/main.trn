@@ -66,6 +66,15 @@ function route-group-class bool; declaration document-value
     metadata = annotation-payload; declaration, 'route-group', '/streaky/http-server/annotations'
     return metadata.kind != 'none'
 
+function response-model-class bool; declaration document-value
+    metadata = annotation-payload; declaration, 'response-model', '/streaky/http-server/annotations'
+    return metadata.kind != 'none'
+
+function is-codec-model bool throws consumer-error; kind string, declarations document-value
+    if not (is-model; kind, declarations)
+        return false
+    return not (response-model-class; (class-record; kind, declarations))
+
 # Class field summaries carry type/default contracts, not declaration documentation.
 # Resolve their canonical origin, as the codec consumer does, without requiring
 # callers to select field metadata when they do not need field descriptions.
@@ -81,6 +90,7 @@ function field-declaration document-value; field document-value, declarations do
 function model-schema document-value throws consumer-error; kind string, declarations document-value
     cls = class-record; kind, declarations
     fields = get; cls, 'fields'
+    response-only = response-model-class; cls
     entries = instance document-map-entries;
     entries.append; 'title', (make-document-string; (short-name; (text; (get; cls, 'identity'))))
     entries.append; 'type', (make-document-string; 'object')
@@ -92,7 +102,7 @@ function model-schema document-value throws consumer-error; kind string, declara
         if (text; (get; field, 'visibility')) == 'public' and not (truth; (get; field, 'static'))
             name = text; (get; field, 'external_name')
             properties.append; name, (schema-field; field, declarations)
-            if not (truth; (get; field, 'optional')) and not (truth; (get; field, 'defaulted'))
+            if not (truth; (get; field, 'optional')) and (response-only or not (truth; (get; field, 'defaulted')))
                 required-values.append; (make-document-string; name)
         index = index + 1
     entries.append; 'properties', (object-value; properties, (make-document-none;))
@@ -129,7 +139,13 @@ function model-field-schema document-value throws consumer-error; kind string, d
         return type-schema; 'number'
     if kind == 'bool'
         return type-schema; 'boolean'
-    if (kind.contains; 'list of ')
+    if (kind.contains.start; 'mapofstring,')
+        item-kind = kind.replace; 'mapofstring,', ''
+        entries = instance document-map-entries;
+        entries.append; 'type', (make-document-string; 'object')
+        entries.append; 'additionalProperties', (model-field-schema; item-kind, declarations, field)
+        return object-value; entries, field
+    if (kind.contains.start; 'list of ')
         item-kind = kind.replace; 'list of ', ''
         items = instance document-map-entries;
         items.append; 'type', (make-document-string; 'array')
@@ -164,7 +180,7 @@ function model-codecs string throws consumer-error; engine ref template-engine, 
     generated = "from /core/collections import list\nfrom /core/documents import document-value, document-map-entries, make-document-none, make-document-string, make-document-bool, make-document-integer, make-document-decimal, make-document-list, make-document-map\nfrom /core/errors import coercion-error, throwable\n"
     for index in (range; 0, (declarations.length;))
         cls = at; declarations, index
-        if (text; (get; cls, 'kind')) == 'class' and not (route-group-class; cls)
+        if (text; (get; cls, 'kind')) == 'class' and not (route-group-class; cls) and not (response-model-class; cls)
             identity = text; (get; cls, 'identity')
             pieces = identity.split; '::'
             class-name = short-name; identity
@@ -174,7 +190,7 @@ function model-codecs string throws consumer-error; engine ref template-engine, 
     generated = generated + (floating-codecs; declarations)
     for index in (range; 0, (declarations.length;))
         cls = at; declarations, index
-        if (text; (get; cls, 'kind')) == 'class' and not (route-group-class; cls)
+        if (text; (get; cls, 'kind')) == 'class' and not (route-group-class; cls) and not (response-model-class; cls)
             identity = text; (get; cls, 'identity')
             generated = generated + (codec-for; engine, identity, declarations)
     return generated
@@ -186,7 +202,7 @@ function floating-codecs string throws consumer-error; declarations document-val
         needed bool = false
         for index in (range; 0, (declarations.length;))
             cls = at; declarations, index
-            if (text; (get; cls, 'kind')) == 'class' and not (route-group-class; cls)
+            if (text; (get; cls, 'kind')) == 'class' and not (route-group-class; cls) and not (response-model-class; cls)
                 fields = get; cls, 'fields'
                 for field-index in (range; 0, (fields.length;))
                     kind = type-name; (at; fields, field-index)
@@ -352,7 +368,7 @@ function encode-expression string throws consumer-error; kind string, expression
         return '(encode-model-' + kind + '; ' + expression + ')'
     if (kind.contains; 'list of ')
         model-error; field, 'list model fields require generated element codecs'
-    if is-model; kind, declarations
+    if is-codec-model; kind, declarations
         return '(' + (model-alias; (text; (get; (class-record; kind, declarations), 'identity'))) + '-to-document; ' + expression + ')'
     model-error; field, ('unsupported model field type: ' + kind)
     return ''
@@ -370,7 +386,7 @@ function decode-expression string throws consumer-error; kind string, expression
         return '(parse-model-' + kind + '; ' + expression + '.scalar)'
     if (kind.contains; 'list of ')
         model-error; field, 'list model fields require generated element codecs'
-    if is-model; kind, declarations
+    if is-codec-model; kind, declarations
         return '(' + (model-alias; (text; (get; (class-record; kind, declarations), 'identity'))) + '-from-document; ' + expression + ')'
     model-error; field, ('unsupported model field type: ' + kind)
     return ''
