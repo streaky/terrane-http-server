@@ -11,12 +11,12 @@ from /deps/http import HeaderName as native-header-name
 from /deps/http/header import ToStrError as header-text-error
 from /deps/http/uri import Authority as native-authority, PathAndQuery as native-path-and-query
 
-/// Adds optional invocation context without imposing a base class or handler parameters.
+@[doc; Adds optional invocation context without imposing a base class or handler parameters.]
 public trait api
     request request-context|none = none
     response response-context|none = none
 
-/// An immutable snapshot. It never owns or buffers the request body.
+@[doc; An immutable snapshot. It never owns or buffers the request body.]
 public class request-context
     private verb string
     private original-target string

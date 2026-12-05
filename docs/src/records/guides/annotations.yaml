@@ -69,13 +69,15 @@ documentation:
         from /streaky/http-server/annotations import endpoint, path, query
 
         class catalog-api uses api
-            /// Calculate a catalog quantity.
-            /// @returns The item identifier multiplied by the requested quantity.
+            @[doc;
+                Calculate a catalog quantity.
+                @returns The item identifier multiplied by the requested quantity.
+            ]
             @[endpoint; method = 'GET', path = '/items/{item-id}', summary = 'Read an item']
             async function read-item int; (
-                /// Identifier of the catalog item.
+                @[doc; Identifier of the catalog item.]
                 @[path;] item-id int,
-                /// Number of units, defaulting to one.
+                @[doc; Number of units, defaulting to one.]
                 @[query;] quantity int = 1,
             )
                 return item-id * quantity
@@ -95,23 +97,27 @@ documentation:
         from /streaky/http-server/annotations import route-group, endpoint, body, request-example, response-example, api-documentation
 
         class count-input
-            /// Requested number of units.
+            @[doc; Requested number of units.]
             quantity int
 
-        /// # Count API
-        ///
-        /// Echo a count without storing it. Requests use **JSON**; choose a response
-        /// representation with the Accept header.
+        @[doc;
+            # Count API
+
+            Echo a count without storing it. Requests use **JSON**; choose a response
+            representation with the Accept header.
+        ]
         @[api-documentation; title = 'Count API', version = '0.1.0']
         @[route-group; prefix = '/api', response-formats = (list; 'json', 'yaml', 'xml'), default-response-format = 'json']
         class count-api uses api
-            /// Echo a typed count, without saving it.
-            ///
-            /// ```console
-            /// curl -H 'Content-Type: application/json' -H 'Accept: application/yaml' \
-            ///   -d '{"quantity":3}' http://localhost:3187/api/count
-            /// ```
-            /// @returns The supplied count in the negotiated representation.
+            @[doc;
+                Echo a typed count, without saving it.
+
+                ```console
+                curl -H 'Content-Type: application/json' -H 'Accept: application/yaml' \
+                  -d '{"quantity":3}' http://localhost:3187/api/count
+                ```
+                @returns The supplied count in the negotiated representation.
+            ]
             @[endpoint; method = 'POST', path = '/count']
             @[response-example; name = 'three', value = '{"quantity":3}']
             async function echo-count count-input; (
@@ -228,17 +234,17 @@ documentation:
             the API name and version. This is the application's API version, not the
             OpenAPI specification version.
 
-            The annotated declaration's `///` or `/** ... */` documentation becomes
+            The annotated declaration's `@[doc; …]` documentation becomes
             `info.description`, providing the overview page's content. It supports the same
             CommonMark formatting as endpoint descriptions: headings, paragraphs, emphasis,
-            lists, links, and fenced code examples. The entire comment is overview content;
-            the endpoint-only `@returns` convention is not applied here.
+            lists, links, and fenced code examples. The entire documentation body is overview
+            content; the endpoint-only `@returns` convention is not applied here.
 
-            An explicit `description` string overrides the declaration comment, including an
-            empty string to suppress the overview. Omitted `description` (or explicit `none`)
-            uses the comment. With no selected `api-documentation` annotation, the existing
-            `HTTP API` title and `1.0.0` version remain the defaults, with no overview text.
-            Those are also the title/version defaults when the annotation omits those fields.
+            An explicit `description` overrides the declaration documentation. Use an empty
+            string to suppress the overview; omit `description` or set it to `none` to use
+            the declaration documentation. Without a selected `api-documentation` annotation,
+            the document has no overview. The title defaults to `HTTP API` and the version
+            to `1.0.0` whether the annotation is absent or omits those fields.
 
             API information belongs to the single generated OpenAPI document, not separately
             to each route group. At most one selected declaration may carry this annotation;
@@ -264,7 +270,7 @@ documentation:
             Use `@[response-model;]` for classes that describe the shape of a document
             response, rather than serving as typed handler inputs or outputs. Select
             the class in the consumer manifest, and select individual fields to include
-            their comments. Public, non-static fields supply the properties, including
+            their documentation. Public, non-static fields supply the properties, including
             external field names and references to selected models. Lists and string-keyed
             maps can nest recursively, as in `list of list of int` or
             `map of string, list of item`. Nonoptional fields must be present
@@ -278,7 +284,7 @@ documentation:
             use `schema = string, content-type = 'text/plain'` for plain-text errors
             (media keys do not include charset). HEAD responses do not advertise bodies.
             `description` overrides a status description; for 200 it falls back to the
-            handler's `@returns` comment. These annotations only describe responses; a
+            handler's `@returns` section. These annotations only describe responses; a
             handler still chooses its status via response context or `http-error` and
             must return or throw the documented payload itself.
     - id: metadata
@@ -391,16 +397,16 @@ documentation:
             side of the supported result type (`string|none` or `none|string`); this nullable
             form does not permit unrelated unions.
 
-            Documentation comments also describe the inputs and outputs in OpenAPI. Put a
-            `///` or `/** ... */` comment immediately before a parameter's transport annotation
-            to populate its parameter or request-body description. Comments on selected model
-            classes describe component schemas; comments on their public fields describe
-            properties, including nested objects, lists, and nullable values. These descriptions
+            Document a parameter with `@[doc; …]` anywhere in its contiguous annotation
+            prefix, conventionally first. The text becomes the OpenAPI parameter or
+            request-body description. Documentation on selected model classes
+            describes component schemas; documentation on their public fields describes properties,
+            including nested objects, lists, and nullable values. These descriptions
             do not change validation, defaults, or requiredness.
             Select each field's canonical declaration in the consumer's `declarations` list
-            to expose its comment; selecting the class alone still supplies its type/default
-            contracts but not field documentation. Undocumented or unselected field comments
-            are omitted from OpenAPI, rather than rendered as a placeholder description.
+            to expose its documentation; selecting the class alone still supplies its type/default
+            contracts but not field documentation. Undocumented or unselected fields
+            are omitted from OpenAPI descriptions, rather than given placeholder text.
             Use repeatable `request-example` annotations on parameter declarations and
             `response-example` annotations on handlers. Each has `name` (default `default`),
             optional `summary` and `description`, and required `value` as JSON source text.
@@ -418,10 +424,10 @@ documentation:
             strings using the same encoder as runtime responses. Text/HTML examples must
             contain a JSON string. Invalid example JSON or duplicate names fail compilation.
 
-            Declaration comments support CommonMark, including paragraphs, emphasis,
-            links, lists, and fenced code blocks. Endpoint comments describe the
-            operation, while `summary` and `description` metadata can provide explicit
-            OpenAPI text. Comments on parameters and selected model fields describe
+            The HTTP consumer interprets `@[doc; …]` text as CommonMark, including paragraphs,
+            emphasis, links, lists, and fenced code blocks. Endpoint documentation describes
+            the operation, while `summary` and `description` metadata can provide explicit
+            OpenAPI text. Documentation on parameters and selected model fields describes
             inputs and schema properties. These descriptions do not affect runtime
             validation or response behavior. See
             [OpenAPI rich-text formatting](https://spec.openapis.org/oas/v3.1.0.html#rich-text-formatting)

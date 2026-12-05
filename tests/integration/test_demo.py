@@ -421,7 +421,7 @@ class CatalogHttpTests(DemoHttpTestCase):
         self.assertTrue(items_schema["xml"]["wrapped"])
         self.assertEqual(xml_root.find("items/item").tag, resolve(items_schema["items"])["xml"]["name"])
 
-    def test_openapi_exports_comments_for_inputs_outputs_and_nested_fields(self):
+    def test_openapi_exports_documentation_for_inputs_outputs_and_nested_fields(self):
         _, _, schema = self.request("GET", "/api/openapi.json")
         paths = schema["paths"]
         for path, method in [
@@ -438,6 +438,21 @@ class CatalogHttpTests(DemoHttpTestCase):
                 self.assertTrue(response["description"].strip())
                 for parameter in operation["parameters"]:
                     self.assertIn("description", parameter)
+        replacement = paths["/api/items/{item-id}"]["put"]
+        self.assertEqual(replacement["description"], (
+            "Replace every editable field of an existing catalog item.\n\n"
+            "The path identifier is preserved. Omitted fields reset to model defaults.\n"
+            "Later GET, search, and quote requests use the replacement until restart.\n\n"
+            "```console\n"
+            "curl -X PUT -H 'Content-Type: application/json' \\\n"
+            "  -d '{\"name\":\"Terrane pencil\",\"price-cents\":300,\"in-stock\":true}' \\\n"
+            "  http://127.0.0.1:3187/api/items/2\n"
+            "```\n"
+        ))
+        self.assertEqual(
+            replacement["responses"]["200"]["description"],
+            "The complete stored replacement in the negotiated representation.",
+        )
         quote = paths["/api/orders/quote"]["post"]
         self.assertIn("description", quote["requestBody"])
         for model in schema["components"]["schemas"].values():

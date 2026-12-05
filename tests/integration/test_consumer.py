@@ -377,6 +377,9 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
         title = 'Café "catalog" \\ API'
         version = "2026.10-preview"
         overview = "# API overview\n\n```console\ncurl /api/value\n```\n\n@returns This belongs to the overview."
+        overview_doc = "@[doc;\n" + "\n".join(
+            "    " + line if line else "" for line in overview.splitlines()
+        ) + "\n]\n"
         override = "**Custom overview**\n\nUse the documented request examples."
         def literal(value):
             escaped = (value.replace("\\", "\\\\").replace('"', '\\"')
@@ -402,8 +405,7 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
                     "from /generated/http-server import mount-annotated\n"
                     "from /core/process import arguments\n"
                     "from /core/errors import throwable\n"
-                    + "\n".join("/// " + line if line else "///" for line in overview.splitlines())
-                    + "\n" + (annotation + "\n" if annotation else "")
+                    + overview_doc + (annotation + "\n" if annotation else "")
                     + "@[route-group; prefix = '/api']\nclass api uses http-api\n"
                     "    @[endpoint; path = '/value']\n"
                     "    async function value string;\n        return 'ready'\n"
@@ -636,7 +638,7 @@ from /core/collections import list
 from /core/errors import throwable, coercion-error
 from /core/documents import document-value, document-map-entries, make-document-none, make-document-string, make-document-map
 
-/// This declaration comment must not override an explicit empty overview.
+@[doc; This declaration documentation must not override an explicit empty overview.]
 @[api-documentation; title = 'Integration fixture', version = '2026.10', description = '']
 @[route-group; prefix = '/xml', response-formats = (list; 'yaml', 'xml'), default-response-format = 'xml']
 class xml-api uses api
@@ -706,12 +708,12 @@ class data-model
     active bool = true
     ratio float = 1.5
     small float32 = 0.5
-    /// Optional display name supplied by the caller.
+    @[doc; Optional display name supplied by the caller.]
     nickname string|none
     values list of int16
     count uint8 = 7
     children list of tree-node
-    /// Optional selected node; null means no node was chosen.
+    @[doc; Optional selected node; null means no node was chosen.]
     selected tree-node|none
     related list of (tree-node)|none
     private internal string = 'not-public'
@@ -812,16 +814,18 @@ class handlers uses api
         response.add-header; 'set-cookie', 'second=2'
         return payload.value
 
-    /// An explicit redirect with a documentation example.
-    /// ````terrane
-    /// @returns This marker is code, not response documentation.
-    /// ```
-    /// ````
-    ///   ~~~console
-    /// @returns This tilde-fenced marker is also code.
-    ///   ~~~
-    /// ```inline```
-    /// @returns The empty redirect body; follow the Location header.
+    @[doc;
+        An explicit redirect with a documentation example.
+        ````terrane
+        @returns This marker is code, not response documentation.
+        ```
+        ````
+          ~~~console
+        @returns This tilde-fenced marker is also code.
+          ~~~
+        ```inline```
+        @returns The empty redirect body; follow the Location header.
+    ]
     @[endpoint; path = '/redirect', content-type = 'text/plain']
     @[response-example; value = '""']
     async function redirect string throws throwable;
@@ -1197,7 +1201,7 @@ class quantity-value
 
 @[response-model;]
 class sample
-    /// Sample quantities by label.
+    @[doc; Sample quantities by label.]
     quantities map of string, quantity-value metadata (external-name = 'byLabel')
     nested map of string, map of string, int
     batches map of string, list of quantity-value
