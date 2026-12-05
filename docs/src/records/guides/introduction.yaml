@@ -30,10 +30,10 @@ documentation:
         Terrane builders and interfaces; Axum, Tower HTTP, and Tokio are implementation
         dependencies rather than application-facing router or extractor APIs.
 
-        Listeners are created through core `listen-tcp` and transferred to Axum with
-        `into-native`. The package does not declare or import Tokio itself: core owns
-        that runtime dependency and native transport boundary. Core's automatic listener
-        backlog policy applies; Axum continues to provide HTTP and WebSocket handling.
+        Bind with core `listen-tcp` when the application needs the address before
+        serving, then transfer the listener without rebinding. The normal and
+        connection-limited serving paths share the compiler-bound runtime. See
+        [[http-server.api.application]] for admission, retries, and draining.
 
         The package is experimental: class-bound HTTP endpoints use per-invocation
         request and response contexts, while static directories can be mounted and
@@ -67,6 +67,14 @@ documentation:
         static-file service requires filesystem capability. The manifest also declares build effects.
         Keep capability policy explicit in the consuming package; importing the library does not
         grant capabilities implicitly.
+
+        The HTTP consumer uses build-time templates from the sibling `template`
+        checkout. Keep both packages side by side when building from source; an
+        archive of `http-server` alone does not include that dependency. Terrane
+        builds the nested tools automatically using the bundled consumer helpers.
+        The generated server does not need the code-generation templates at runtime.
+        Commit `terrane-dependencies.lock`, which records resolved dependencies;
+        `.trn/projection-cache.json` is disposable compiler state, not a lockfile.
   sections:
     - id: start-here
       title: "Start here"

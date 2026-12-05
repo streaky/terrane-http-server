@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 250" role="img" aria-labelledby="title desc">
+  <title id="title">One application server, three routes</title>
+  <desc id="desc">An incoming line reaches a central server station. Three tracks leave it for static files, an HTTP API, and a two-way WebSocket connection.</desc>
+  <defs>
+    <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#354750"/></pattern>
+  </defs>
+  <rect width="960" height="250" rx="18" fill="#15242c"/>
+  <rect width="960" height="250" rx="18" fill="url(#grid)"/>
+  <g fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M66 125H407" stroke="#d7e3df" stroke-width="7"/>
+    <path d="M454 113H508Q518 113 526 105L577 54Q585 46 596 46H823" stroke="#edbc84" stroke-width="7"/>
+    <path d="M454 125H823" stroke="#7ddbc7" stroke-width="7"/>
+    <path d="M454 137H508Q518 137 526 145L577 196Q585 204 596 204H823" stroke="#9db9f4" stroke-width="7"/>
+    <g fill="#15242c" stroke="#d7e3df" stroke-width="4"><circle cx="74" cy="125" r="10"/><circle cx="228" cy="125" r="6"/></g>
+    <g fill="#15242c" stroke-width="4"><circle cx="674" cy="46" r="6" stroke="#edbc84"/><circle cx="674" cy="125" r="6" stroke="#7ddbc7"/><circle cx="674" cy="204" r="6" stroke="#9db9f4"/></g>
+    <rect x="374" y="78" width="92" height="94" rx="23" fill="#213b41" stroke="#e4ede6" stroke-width="4"/>
+    <g stroke="#abd8ce" stroke-width="3"><rect x="394" y="104" width="52" height="16" rx="4"/><rect x="394" y="130" width="52" height="16" rx="4"/></g>
+    <g fill="#abd8ce"><circle cx="404" cy="112" r="2.5"/><circle cx="404" cy="138" r="2.5"/></g>
+    <g fill="#15242c" stroke-width="3"><circle cx="846" cy="46" r="25" stroke="#edbc84"/><circle cx="846" cy="125" r="25" stroke="#7ddbc7"/><circle cx="846" cy="204" r="25" stroke="#9db9f4"/></g>
+    <g stroke-width="2.5">
+      <path d="M837 38h15v17h-15zM842 33h15v17" stroke="#edbc84"/>
+      <path d="M841 114q-5 0-5 5v2q0 4-4 4 4 0 4 4v2q0 5 5 5m10-22q5 0 5 5v2q0 4 4 4-4 0-4 4v2q0 5-5 5" stroke="#7ddbc7"/>
+      <path d="M835 199h22l-5-5m5 15h-22l5 5" stroke="#9db9f4"/>
+    </g>
+  </g>
+</svg>
