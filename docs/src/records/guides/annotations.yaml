@@ -240,11 +240,11 @@ documentation:
             lists, links, and fenced code examples. The entire documentation body is overview
             content; the endpoint-only `@returns` convention is not applied here.
 
-            An explicit `description` string overrides the declaration documentation, including an
-            empty string to suppress the overview. Omitted `description` (or explicit `none`)
-            uses the declaration documentation. With no selected `api-documentation` annotation, the existing
-            `HTTP API` title and `1.0.0` version remain the defaults, with no overview text.
-            Those are also the title/version defaults when the annotation omits those fields.
+            An explicit `description` overrides the declaration documentation. Use an empty
+            string to suppress the overview; omit `description` or set it to `none` to use
+            the declaration documentation. Without a selected `api-documentation` annotation,
+            the document has no overview. The title defaults to `HTTP API` and the version
+            to `1.0.0` whether the annotation is absent or omits those fields.
 
             API information belongs to the single generated OpenAPI document, not separately
             to each route group. At most one selected declaration may carry this annotation;
@@ -397,9 +397,9 @@ documentation:
             side of the supported result type (`string|none` or `none|string`); this nullable
             form does not permit unrelated unions.
 
-            Declaration documentation also describes the inputs and outputs in OpenAPI. Put an
-            `@[doc; …]` immediately before a parameter's transport annotation to populate its
-            parameter or request-body description. Documentation on selected model classes
+            Document a parameter with `@[doc; …]` anywhere in its contiguous annotation
+            prefix, conventionally first. The text becomes the OpenAPI parameter or
+            request-body description. Documentation on selected model classes
             describes component schemas; documentation on their public fields describes properties,
             including nested objects, lists, and nullable values. These descriptions
             do not change validation, defaults, or requiredness.
