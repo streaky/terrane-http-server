@@ -33,9 +33,11 @@ The [catalog controller](demo/src/api.trn) is the source for those routes and fo
 
 The optional `streaky/http-server::http-graph` tool takes class roots instead of
 individual methods and fields. Select the controller and the top-level response
-model separately: nested model fields are followed, method return types are not.
-All annotated endpoints on a selected controller participate. Controller state,
-including its request and response contexts, is not a wire model.
+model separately, including models referenced only by response-schema annotations.
+All annotated endpoints on a selected controller participate. HTTP follows nested
+wire models, but not handler return types. The compiler traverses controller state
+before HTTP filters it, so a large or incomplete state graph can still prevent
+generation. In that case, use the exact export to select only what the API needs.
 
 Keep using `streaky/http-server::http` for handlers with parameters. Graph
 selection does not supply the parameter declarations where HTTP reads `@[path;]`,
