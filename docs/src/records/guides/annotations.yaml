@@ -277,6 +277,16 @@ documentation:
             in the documented response even when Terrane would initialize them with a
             default. These schema-only models do not generate JSON codecs.
 
+            For controllers whose annotated handlers take no parameters, the optional
+            `streaky/http-server::http-graph` export accepts the controller and each
+            top-level response model as class roots. It includes all annotated endpoints
+            on the controller and discovers nested models and field documentation from
+            the selected wire models, not from controller state. Nested model fields
+            use canonical class identities, so imported classes with the same short
+            name have distinct schemas. Return types alone do not select models.
+            Use the exact `streaky/http-server::http` export when a controller needs
+            parameter annotations or only some of its endpoints should be selected.
+
             Repeat `response-schema` with distinct statuses to describe other responses.
             A declaration for a generated status, such as 422, replaces that status's
             default documentation. Use `schema = none` to document only the status and

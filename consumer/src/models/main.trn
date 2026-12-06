@@ -16,7 +16,28 @@ from /http-server-consumer/formats import named-xml-schema
 function model-error; declaration document-value, message string
     throw (instance consumer-error; declaration, message)
 
+# Preserve the compiler's class identity inside the HTTP-supported wrappers.
+# Scalars and unsupported shapes keep their ordinary type spelling.
+function nominal-field-type string; shape document-value
+    kind = text; (get; shape, 'kind')
+    if kind == 'class'
+        return text; (get; shape, 'identity')
+    if kind == 'list' or kind == 'optional'
+        item = nominal-field-type; (get; shape, 'element')
+        if item != ''
+            if kind == 'optional'
+                return item + '|none'
+            return 'list of ' + item
+    if kind == 'map' and (text; (get; (get; shape, 'key'), 'name')) == 'string'
+        item = nominal-field-type; (get; shape, 'value')
+        if item != ''
+            return 'map of string, ' + item
+    return ''
+
 function type-name string; field document-value
+    resolved = nominal-field-type; (get; field, 'type_shape')
+    if resolved != ''
+        return resolved
     return text; (get; field, 'type')
 
 function collection-item-kind string; kind ref string, prefix string
@@ -88,6 +109,11 @@ function http-declarations document-value throws consumer-error; request documen
             parts = identity.split; '::'
             if parts.length != 3 or (groups.get.checked; (parts[0] + '::' + parts[1])) == none
                 continue
+            endpoint = annotation-payload; record, 'endpoint', '/streaky/http-server/annotations'
+            if endpoint.kind != 'none'
+                parameters = get; (get; record, 'signature'), 'parameters'
+                if (parameters.length;) > 0
+                    model-error; record, ('http-graph cannot read parameter annotations on ' + identity + '; use streaky/http-server::http and select the parameter declarations')
         selected.append; record
     return list-value; selected, request
 
