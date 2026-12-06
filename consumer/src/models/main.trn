@@ -33,6 +33,64 @@ function model-alias string; identity string
     catch replace-error
         throw (instance consumer-error; (make-document-none;), 'HTTP model identity escape table has unequal search/replacement counts')
 
+# Only model roots describe wire data. A controller's request context and
+# private service objects can also be reachable, but are not OpenAPI models.
+function http-declarations document-value throws consumer-error; request document-value
+    records = get; request, 'declarations'
+    roots = get; request, 'roots'
+    if roots.kind != 'list'
+        return records
+    classes map of string, int = map;
+    for index in (range; 0, (records.length;))
+        record = at; records, index
+        if (text; (get; record, 'kind')) == 'class'
+            classes.set; (text; (get; record, 'identity')), index
+    kept map of string, bool = map;
+    groups map of string, bool = map;
+    models list of string = list;
+    for index in (range; 0, (roots.length;))
+        identity = text; (at; roots, index)
+        kept.set; identity, true
+        record = at; records, classes[identity]
+        if route-group-class; record
+            groups.set; identity, true
+        else
+            models.append; identity
+    next-model int = 0
+    while next-model < models.length
+        fields = get; (at; records, classes[models[next-model]]), 'fields'
+        next-model = next-model + 1
+        for index in (range; 0, (fields.length;))
+            field = at; fields, index
+            if (text; (get; field, 'visibility')) != 'public' or (truth; (get; field, 'static'))
+                continue
+            shape = get; field, 'type_shape'
+            kind = text; (get; shape, 'kind')
+            while kind == 'optional' or kind == 'list' or kind == 'map'
+                if kind == 'map'
+                    shape = get; shape, 'value'
+                else
+                    shape = get; shape, 'element'
+                kind = text; (get; shape, 'kind')
+            if kind == 'class'
+                target = text; (get; shape, 'identity')
+                if (classes.get.checked; target) != none and (kept.get.checked; target) == none
+                    kept.set; target, true
+                    models.append; target
+    selected list of document-value = list;
+    for index in (range; 0, (records.length;))
+        record = at; records, index
+        identity = text; (get; record, 'identity')
+        kind = text; (get; record, 'kind')
+        if kind == 'class' and (kept.get.checked; identity) == none
+            continue
+        if kind == 'callable'
+            parts = identity.split; '::'
+            if parts.length != 3 or (groups.get.checked; (parts[0] + '::' + parts[1])) == none
+                continue
+        selected.append; record
+    return list-value; selected, request
+
 function class-record document-value throws consumer-error; kind string, declarations document-value
     index int = 0
     count int = 0

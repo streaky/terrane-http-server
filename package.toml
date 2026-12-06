@@ -8,6 +8,11 @@ rust-toolchain = "pinned"
 [consumer-tools]
 http = "consumer/package.toml"
 
+# Experimental: same HTTP generator; the compiler selects members from class roots.
+[consumer-tools.http-graph]
+path = "consumer/package.toml"
+selection = "class-graph"
+
 [rust-dependencies.axum]
 version = "=0.8.9"
 features = ["ws"]

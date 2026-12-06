@@ -29,6 +29,19 @@ The [catalog controller](demo/src/api.trn) is the source for those routes and fo
 - **Mount only what you serve.** Combine controllers, HTML pages, and static directories. Pass an initialized controller when routes need application-owned state; publish the combined schema after mounting the groups you want. [Application routing](docs/src/records/guides/application-routing.yaml) · [YAML configuration](docs/src/records/guides/configuration.yaml)
 - **Keep a connection open.** A WebSocket handler receives a Terrane session. Broadcast through bounded subscriber queues and decide whether a full queue drops the incoming message or its oldest pending message. For HTTP uploads and streamed responses, use the raw message API. [WebSockets](docs/src/records/guides/websockets.yaml) · [HTTP messages](docs/src/records/api/http-messages.yaml)
 
+### Experimental: select a controller and its response model
+
+The optional `streaky/http-server::http-graph` tool takes class roots instead of
+individual methods and fields. Select the controller and the top-level response
+model separately: nested model fields are followed, method return types are not.
+All annotated endpoints on a selected controller participate. Controller state,
+including its request and response contexts, is not a wire model.
+
+Keep using `streaky/http-server::http` for handlers with parameters. Graph
+selection does not supply the parameter declarations where HTTP reads `@[path;]`,
+`@[query;]`, and `@[body;]`. The [comparison fixture](tests/integration/test_class_graph.py)
+exercises both exports against the same nested model.
+
 ## Deploy behind a proxy
 
 The server listens on plain TCP. For a public deployment, terminate TLS at a trusted reverse proxy and configure header and idle timeouts there: a connection limit alone cannot prevent idle clients from occupying every slot. Forwarded identity is trusted only from an explicitly allowed direct peer. See [proxy trust and access policy](docs/src/records/guides/proxy-security.yaml) and the [listener and graceful shutdown reference](docs/src/records/api/application.yaml).

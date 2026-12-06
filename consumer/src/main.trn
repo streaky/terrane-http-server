@@ -18,7 +18,7 @@ from /http-server-consumer/documents import
     operation-documentation, declaration-documentation
 from /http-server-consumer/models import
     is-codec-model, model-reference, model-schemas, model-codecs, model-encoder,
-    model-decoder, is-model, class-record
+    model-decoder, is-model, class-record, http-declarations
 from /http-server-consumer/examples import declaration-examples
 from /http-server-consumer/formats import
     response-policy, read-response-policy, selected-response-policy,
@@ -715,7 +715,7 @@ function mount-annotated-source string; groups list of mounted-group
 
 function generate string throws consumer-error; request document-value
     engine = make-code-engine;
-    declarations = get; request, 'declarations'
+    declarations = http-declarations; request
     endpoints list of document-value = list
     groups list of document-value = list
     for index in (range; 0, (declarations.length;))
