@@ -10,44 +10,111 @@ import re
 import select
 import subprocess
 import socket
-import tempfile
+import sys
 import unittest
 import time
 import textwrap
 from xml.etree import ElementTree
 import yaml
 
+from compiler_steps import fixture_workspace, run_compiler, write_input
+
 
 PACKAGE = Path(__file__).resolve().parents[2]
 COMPILER = os.environ.get("TERRANE", "terrane")
 # Includes first-use HTTP and nested template host-tool builds.
 COMPILER_TIMEOUT = float(os.environ.get("TERRANE_CONSUMER_COMPILER_TIMEOUT", "1200"))
+VARIANT_ADAPTER = Path(__file__).with_name("consumer_variants.py").resolve()
+BATCH_PENDING = ".fixture-diagnostics.json"
+REJECTION_IMPORTS = (
+    "namespace http-annotation-test\n"
+    "from /streaky/http-server/annotations import endpoint, path, query, body\n"
+    "from /streaky/http-server import api as http-api\n"
+)
+REJECTION_MAIN = "\nfunction main int;\n    return 0\n"
 
 
 class ConsumerDiagnosticsTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.workspace = tempfile.TemporaryDirectory(prefix="http-annotations-")
-        cls.addClassCleanup(cls.workspace.cleanup)
-        cls.directory = Path(cls.workspace.name)
-        (cls.directory / "src").mkdir()
 
-    _rejection_consumer_build = None
+    _consumer_build = None
 
-    def rejection_consumer_command(self):
+    def application_workspace(self, name):
+        directory = self.enterContext(fixture_workspace("consumer", name))
+        (directory / "src").mkdir(exist_ok=True)
+        return directory
+
+    def consumer_command(self):
         cls = type(self)
-        if cls._rejection_consumer_build is None:
-            # All rejection fixtures use the same tool; avoid preparing its
-            # native build graph again for each changed declaration selection.
-            cls._rejection_consumer_build = subprocess.run(
-                [str(COMPILER), "build", str(PACKAGE / "consumer")],
-                capture_output=True, text=True, timeout=COMPILER_TIMEOUT,
+        if cls._consumer_build is None:
+            # Command-based fixtures share the native generator's application role.
+            generator = PACKAGE / "consumer"
+            cls._consumer_build = run_compiler(
+                [str(COMPILER), "build", str(generator)],
+                label="HTTP annotation generator", capture_output=True, text=True, timeout=COMPILER_TIMEOUT,
             )
-        built = cls._rejection_consumer_build
+        built = cls._consumer_build
         self.assertEqual(built.returncode, 0, built.stderr)
         return built.stdout.strip().splitlines()[-1]
 
-    def check(self, source, selections, origin=None, code="S2061", class_bound=True, message=None):
+    def fixture_manifest(self, directory, *, executable=False):
+        return [
+            'package = "http-annotation-test"',
+            *(['artifact = "executable"'] if executable else []),
+            '[namespaces]',
+            'http-annotation-test = "src"',
+            '[terrane-dependencies.streaky.http-server]',
+            f'path = "{os.path.relpath(PACKAGE, directory)}"',
+        ]
+
+    def consumer_config(self, name, selections, *adapter_args):
+        executable = self.consumer_command()
+        config = [f"[consumers.{name}]"]
+        if adapter_args:
+            config += [
+                "command = " + json.dumps(sys.executable),
+                "args = " + json.dumps([str(VARIANT_ADAPTER), executable, *adapter_args]),
+            ]
+        else:
+            config.append("command = " + json.dumps(executable))
+        config.append("declarations = " + json.dumps([
+            item if item.startswith("/") else "/http-annotation-test::" + item
+            for item in selections
+        ]))
+        return config
+
+    def check_fixture(self, consumer_configs, written, *, other_source=None):
+        with fixture_workspace("consumer", "diagnostics") as directory:
+            src = directory / "src"
+            src.mkdir(exist_ok=True)
+            pending = directory / BATCH_PENDING
+            controller = src / "other/controller.trn"
+
+            def remove_other_source():
+                controller.unlink(missing_ok=True)
+                if controller.parent.is_dir():
+                    controller.parent.rmdir()
+
+            # Recover scratch state left by an interrupted check before invoking Terrane.
+            pending.unlink(missing_ok=True)
+            try:
+                if other_source is None:
+                    remove_other_source()
+                else:
+                    controller.parent.mkdir(exist_ok=True)
+                    write_input(controller, other_source)
+                manifest = self.fixture_manifest(directory) + consumer_configs
+                write_input(directory / "package.toml", "\n".join(manifest))
+                source_path = src / "main.trn"
+                write_input(source_path, written)
+                result = run_compiler([str(COMPILER), "check", str(directory)],
+                    label=self._testMethodName, capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
+                return result, source_path
+            finally:
+                pending.unlink(missing_ok=True)
+                if other_source is not None:
+                    remove_other_source()
+
+    def check(self, source, selections, origin=None, code="S2061", class_bound=True, message=None, *, other_source=None):
         if class_bound and not re.search(r"(?m)^class ", source):
             lines = source.splitlines(keepends=True)
             imports = "".join(line for line in lines if line.startswith("from "))
@@ -57,56 +124,64 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
             selections = ["api"] + ["api::" + name for name in selections]
             if origin is not None:
                 origin = "api::" + origin
-        manifest = '\n'.join([
-            'package = "http-annotation-test"',
-            '[namespaces]',
-            'http-annotation-test = "src"',
-            '[terrane-dependencies.streaky.http-server]',
-            f'path = "{os.path.relpath(PACKAGE, self.directory)}"',
-            '[consumers.http]',
-            'command = ' + json.dumps(self.rejection_consumer_command()),
-            'declarations = [' + ', '.join(json.dumps(
-                name if name.startswith("/") else "/http-annotation-test::" + name
-            ) for name in selections) + ']',
-        ])
-        (self.directory / "package.toml").write_text(manifest)
-        written = (
-            "namespace http-annotation-test\nfrom /streaky/http-server/annotations import endpoint, path, query, body\n"
-            "from /streaky/http-server import api as http-api\n"
-            + source
-            + "\nfunction main int;\n    return 0\n"
-        )
-        source_path = self.directory / "src/main.trn"
-        source_path.write_text(written)
-        result = subprocess.run([str(COMPILER), "check", str(self.directory)], capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
+        consumer_configs = self.consumer_config("http", selections)
+        written = REJECTION_IMPORTS + source + REJECTION_MAIN
+        result, source_path = self.check_fixture(consumer_configs, written, other_source=other_source)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         if code == "S2061":
-            self.assertIsNotNone(origin, "Consumer diagnostics need an expected declaration origin")
-            parts = origin.split("::")
-            function = parts[-2] if len(parts) == 3 else parts[-1]
-            parameter = parts[-1] if len(parts) == 3 else ""
-            declaration = re.search(r"\b(?:function|class) (" + re.escape(function) + r")\b", written)
-            self.assertIsNotNone(declaration)
-            offset = declaration.start(1)
-            if parameter:
-                signature_end = written.index("\n", offset)
-                selected = re.search(r"\b" + re.escape(parameter) + r"\s+", written[declaration.end():signature_end])
-                self.assertIsNotNone(selected)
-                offset = declaration.end() + selected.start()
-            line = written.count("\n", 0, offset) + 1
-            column = offset - written.rfind("\n", 0, offset)
-            expected = rf"(?m)^{re.escape(str(source_path))}:{line}:{column}: error\[S2061\]:"
-            if message is not None:
-                expected += r"[^\n]*" + re.escape(message)
-            self.assertRegex(
-                result.stderr,
-                expected,
-                "Consumer failure must report the expected diagnostic at the declaration under test",
-            )
+            self.assert_consumer_diagnostic(result.stderr, source_path, written, origin, message)
         else:
             self.assertIn(code, result.stderr)
             if message is not None:
                 self.assertIn(message, result.stderr)
+
+    def assert_consumer_diagnostic(self, stderr, source_path, source, origin, message, line_offset=0):
+        self.assertIsNotNone(origin, "Consumer diagnostics need an expected declaration origin")
+        parts = origin.split("::")
+        function = parts[-2] if len(parts) == 3 else parts[-1]
+        parameter = parts[-1] if len(parts) == 3 else ""
+        declaration = re.search(r"\b(?:function|class) (" + re.escape(function) + r")\b", source)
+        self.assertIsNotNone(declaration)
+        offset = declaration.start(1)
+        if parameter:
+            signature_end = source.index("\n", offset)
+            selected = re.search(r"\b" + re.escape(parameter) + r"\s+", source[declaration.end():signature_end])
+            self.assertIsNotNone(selected)
+            offset = declaration.end() + selected.start()
+        line = line_offset + source.count("\n", 0, offset) + 1
+        column = offset - source.rfind("\n", 0, offset)
+        expected = rf"(?m)^{re.escape(str(source_path))}:{line}:{column}: error\[S2061\]:"
+        if message is not None:
+            expected += r"[^\n]*" + re.escape(message)
+        self.assertRegex(stderr, expected,
+            "Consumer failure must report the expected diagnostic at the declaration under test")
+
+    def check_variants(self, cases, selections, origin, *, imports=""):
+        """Compile independent exact selections together; None origin targets the group."""
+        consumer_configs = []
+        sources = [REJECTION_IMPORTS + "from /streaky/http-server/annotations import route-group\n" + imports]
+        line_offset = sources[0].count("\n")
+        expected = []
+        cases = list(cases)
+        for index, (params, body, message) in enumerate(cases):
+            group = f"case{index:03}"
+            if origin is None:
+                source = body + f"class {group}\n"
+            else:
+                source = f"@[route-group;]\nclass {group} uses http-api\n" + textwrap.indent(body, "    ")
+            scoped = [group] + [f"{group}::{item}" for item in selections]
+            consumer_configs += self.consumer_config(group, scoped, "collect", BATCH_PENDING, str(len(cases)))
+            expected.append((params, source, f"{group}::{origin}" if origin else group, message, line_offset))
+            # All origins must be in one file: a compiler failure renders
+            # all consumer diagnostics with the first diagnostic's source.
+            sources.append(source)
+            line_offset += source.count("\n")
+        result, source_path = self.check_fixture(consumer_configs, "".join(sources) + REJECTION_MAIN)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        for params, source, scoped_origin, message, line_offset in expected:
+            with self.subTest(**params):
+                self.assert_consumer_diagnostic(result.stderr, source_path, source,
+                    scoped_origin, message, line_offset)
 
     def test_duplicate_method_path(self):
         self.check("from /streaky/http-server/annotations import route-group\n"
@@ -132,26 +207,22 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
             message="manual HTTP route-group mount name conflicts with mount-annotated")
 
     def test_duplicate_manual_mount_name_across_namespaces(self):
-        other = self.directory / "src/other"
-        other.mkdir()
-        self.addCleanup(other.rmdir)
-        other_source = other / "controller.trn"
-        other_source.write_text(textwrap.dedent("""\
+        other_source = textwrap.dedent("""\
             namespace http-annotation-test/other
             from /streaky/http-server import api as http-api
             from /streaky/http-server/annotations import route-group
             @[route-group; prefix = '/other', manual = true]
             class controller uses http-api
-            """))
-        self.addCleanup(other_source.unlink)
+            """)
         self.check("from /streaky/http-server/annotations import route-group\n"
             "@[route-group; manual = true]\nclass controller uses http-api\n"
             "    @[endpoint; path = '/value']\n    async function value string;\n        return 'ok'\n",
             ["/http-annotation-test/other::controller", "controller", "controller::value"],
-            origin="controller", message="duplicate manual HTTP route-group mount name")
+            origin="controller", message="duplicate manual HTTP route-group mount name",
+            other_source=other_source)
 
     def test_invalid_response_schema_declarations(self):
-        for fields, message in (
+        cases = (
             ("status = -1", "HTTP response schema status must be between 200 and 599"),
             ("status = 199", "HTTP response schema status must be between 200 and 599"),
             ("status = 600", "HTTP response schema status must be between 200 and 599"),
@@ -170,16 +241,17 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
              "text HTTP response schemas must use a single string"),
             ("status = 422, schema = string, shape = 'array', content-type = 'text/html'",
              "text HTTP response schemas must use a single string"),
-        ):
-            with self.subTest(fields=fields):
-                self.check("from /streaky/http-server/annotations import response-schema\n"
-                    "@[endpoint; path = '/value']\n"
-                    f"@[response-schema; {fields}]\n"
-                    "async function value string;\n    return 'ok'\n",
-                    ["value"], origin="value", message=message)
+        )
+        self.check_variants((
+            ({"fields": fields}, "@[endpoint; path = '/value']\n"
+                f"@[response-schema; {fields}]\n"
+                "async function value string;\n    return 'ok'\n", message)
+            for fields, message in cases
+        ), ["value"], "value",
+            imports="from /streaky/http-server/annotations import response-schema\n")
 
     def test_mismatched_200_response_schema(self):
-        for fields, result, expression, message in (
+        cases = (
             ("schema = string, content-type = 'text/html'", "string", "'ok'",
              "HTTP 200 schema content-type must match the endpoint content-type"),
             ("schema = string", "none", "none",
@@ -188,13 +260,14 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
             ("schema = string, shape = 'array'", "string", "'ok'",
              "HTTP 200 schema does not match the handler result"),
             ("schema = none", "string", "'ok'", "HTTP 200 schema does not match the handler result"),
-        ):
-            with self.subTest(fields=fields, result=result):
-                self.check("from /streaky/http-server/annotations import response-schema\n"
-                    "@[endpoint; path = '/value']\n"
-                    f"@[response-schema; status = 200, {fields}]\n"
-                    f"async function value {result};\n    return {expression}\n",
-                    ["value"], origin="value", message=message)
+        )
+        self.check_variants((
+            ({"fields": fields, "result": result}, "@[endpoint; path = '/value']\n"
+                f"@[response-schema; status = 200, {fields}]\n"
+                f"async function value {result};\n    return {expression}\n", message)
+            for fields, result, expression, message in cases
+        ), ["value"], "value",
+            imports="from /streaky/http-server/annotations import response-schema\n")
 
     def test_200_response_schema_rejects_a_different_model(self):
         self.check(textwrap.dedent("""\
@@ -217,23 +290,26 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
         schema_message = (
             "HTTP query schema-type requires a string parameter and string, integer, number, or boolean schema"
         )
-        for schema_type, parameter_type, message in (
+        cases = (
             ("integer", "int", schema_message),
             ("array", "string", schema_message),
             ("integer", "string = '1'", "HTTP query schema-type cannot override a string default"),
-        ):
-            with self.subTest(schema_type=schema_type, parameter_type=parameter_type):
-                self.check("@[endpoint; path = '/value']\n"
-                    f"async function value string; @[query; schema-type = '{schema_type}'] term {parameter_type}\n"
-                    "    return 'ok'\n", ["value", "value::term"], origin="value::term", message=message)
+        )
+        self.check_variants((
+            ({"schema_type": schema_type, "parameter_type": parameter_type},
+                "@[endpoint; path = '/value']\n"
+                f"async function value string; @[query; schema-type = '{schema_type}'] term {parameter_type}\n"
+                "    return 'ok'\n", message)
+            for schema_type, parameter_type, message in cases
+        ), ["value", "value::term"], "value::term")
 
     def test_optional_string_query_requires_explicit_none_default(self):
-        for default in ("", " = 'present'"):
-            with self.subTest(default=default):
-                self.check("@[endpoint; path = '/value']\n"
-                    f"async function value string; @[query;] term string|none{default}\n"
-                    "    return 'ok'\n", ["value", "value::term"], origin="value::term",
-                    message="optional HTTP string queries must declare a default of none")
+        self.check_variants((
+            ({"default": default}, "@[endpoint; path = '/value']\n"
+                f"async function value string; @[query;] term string|none{default}\n"
+                "    return 'ok'\n", "optional HTTP string queries must declare a default of none")
+            for default in ("", " = 'present'")
+        ), ["value", "value::term"], "value::term")
 
     def test_missing_selected_parameter(self):
         self.check("from /streaky/http-server/annotations import route-group\n"
@@ -302,10 +378,11 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
         self.check("@[endpoint; path = '/trace', method = 'TRACE']\nasync function trace string;\n    return 'trace'\n", ["trace"], origin="trace")
 
     def test_multi_method_sets_reject_duplicate_and_empty_methods(self):
-        for methods in ("GET|GET", "GET|", "|HEAD", "GET||HEAD"):
-            with self.subTest(methods=methods):
-                self.check(f"@[endpoint; path = '/value', method = '{methods}']\n"
-                    "async function value int;\n    return 1\n", ["value"], origin="value")
+        self.check_variants((
+            ({"methods": methods}, f"@[endpoint; path = '/value', method = '{methods}']\n"
+                "async function value int;\n    return 1\n", None)
+            for methods in ("GET|GET", "GET|", "|HEAD", "GET||HEAD")
+        ), ["value"], "value")
 
     def test_malformed_response_example_is_rejected(self):
         self.check("from /streaky/http-server/annotations import response-example\n"
@@ -327,26 +404,24 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
             ["api", "api::example"], origin="api")
 
     def test_unreferenced_route_group_policy_is_validated_at_the_class(self):
-        for policy in (
+        policies = (
             "response-formats = (list; 'yaml'), default-response-format = 'json'",
             "response-formats = (list; 'json', 'json')",
             "response-formats = (list; 'unsupported')",
-        ):
-            with self.subTest(policy=policy):
-                self.check("from /streaky/http-server/annotations import route-group\n"
-                    "from /core/collections import list\n"
-                    f"@[route-group; {policy}]\nclass api\n",
-                    ["api"], origin="api")
+        )
+        self.check_variants((
+            ({"policy": policy}, f"@[route-group; {policy}]\n", None)
+            for policy in policies
+        ), [], None, imports="from /core/collections import list\n")
 
     def test_invalid_request_body_format_policies_are_rejected(self):
-        for formats in ("(list;)", "(list; 'form', 'form')", "(list; 'yaml')"):
-            with self.subTest(formats=formats):
-                self.check("from /core/collections import list\n"
-                    "from /core/documents import document-value\n"
-                    "from /streaky/http-server/annotations import body\n"
-                    "@[endpoint; path = '/token']\n"
-                    "async function token document-value; @[body; formats = " + formats + "] value document-value\n"
-                    "    return value\n", ["token", "token::value"], origin="token::value")
+        self.check_variants((
+            ({"formats": formats}, "@[endpoint; path = '/token']\n"
+                f"async function token document-value; @[body; formats = {formats}] value document-value\n"
+                "    return value\n", None)
+            for formats in ("(list;)", "(list; 'form', 'form')", "(list; 'yaml')")
+        ), ["token", "token::value"], "token::value",
+            imports="from /core/collections import list\nfrom /core/documents import document-value\n")
 
     def test_explicit_empty_response_formats_are_rejected_at_the_class(self):
         self.check("from /streaky/http-server/annotations import route-group\n"
@@ -363,17 +438,7 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
             ["first", "second"], origin="second")
 
     def test_document_wide_info_ownership_encoding_and_overview_precedence(self):
-        (self.directory / "package.toml").write_text('\n'.join([
-            'package = "http-annotation-test"',
-            'artifact = "executable"',
-            '[namespaces]',
-            'http-annotation-test = "src"',
-            '[terrane-dependencies.streaky.http-server]',
-            f'path = "{os.path.relpath(PACKAGE, self.directory)}"',
-            '[consumers.http]',
-            'tool = "streaky/http-server::http"',
-            'declarations = ["/http-annotation-test::api", "/http-annotation-test::api::value"]',
-        ]))
+        directory = self.application_workspace("openapi-info")
         title = 'Café "catalog" \\ API'
         version = "2026.10-preview"
         overview = "# API overview\n\n```console\ncurl /api/value\n```\n\n@returns This belongs to the overview."
@@ -391,38 +456,61 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
             "@[api-documentation; title = " + literal(title)
             + ", version = " + literal(version)
         )
-        for annotation, expected_info in [
-            ("", {"title": "HTTP API", "version": "1.0.0"}),
-            (base_annotation + "]", {"title": title, "version": version, "description": overview}),
-            (base_annotation + ", description = " + literal(override) + "]",
+        variants = [
+            ("default", "", {"title": "HTTP API", "version": "1.0.0"}),
+            ("overview", base_annotation + "]",
+                {"title": title, "version": version, "description": overview}),
+            ("override", base_annotation + ", description = " + literal(override) + "]",
                 {"title": title, "version": version, "description": override}),
-        ]:
-            with self.subTest(annotation=annotation):
-                source = (
-                    "namespace http-annotation-test\n"
-                    "from /streaky/http-server/annotations import api-documentation, route-group, endpoint\n"
-                    "from /streaky/http-server import api as http-api, create-application\n"
-                    "from /generated/http-server import mount-annotated\n"
-                    "from /core/process import arguments\n"
-                    "from /core/errors import throwable\n"
-                    + overview_doc + (annotation + "\n" if annotation else "")
-                    + "@[route-group; prefix = '/api']\nclass api uses http-api\n"
-                    "    @[endpoint; path = '/value']\n"
-                    "    async function value string;\n        return 'ready'\n"
-                    "async function main throws throwable;\n"
-                    "    app = mount-annotated; (create-application;)\n"
-                    "    supplied = arguments;\n"
-                    "    app = app.with-address; supplied[0].text\n"
-                    "    await app.serve;\nmain\n"
-                )
-                (self.directory / "src/main.trn").write_text(source)
-                built = subprocess.run([str(COMPILER), "build", str(self.directory)],
-                    capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
-                self.assertEqual(built.returncode, 0, built.stderr)
+        ]
+        manifest = self.fixture_manifest(directory, executable=True)
+        source = ["""namespace http-annotation-test
+from /streaky/http-server/annotations import api-documentation, route-group, endpoint
+from /streaky/http-server import api as http-api, create-application
+from /core/process import arguments
+from /core/errors import throwable
+"""]
+        controllers = []
+        for name, annotation, _ in variants:
+            group = f"{name}-api"
+            namespace = "generated/http-server" if not annotation else f"generated/http-server-{name}"
+            adapter = ("namespace", namespace) if annotation else ()
+            manifest += self.consumer_config(name, [group, f"{group}::value"], *adapter)
+            source.append(f"from /{namespace} import mount-annotated as mount-{name}\n")
+            controllers.append(
+                "\n" + overview_doc + (annotation + "\n" if annotation else "")
+                + f"@[route-group; prefix = '/api']\nclass {group} uses http-api\n"
+                "    @[endpoint; path = '/value']\n"
+                "    async function value string;\n        return 'ready'\n"
+            )
+        source += controllers
+        source.append("""
+async function main throws throwable;
+    supplied = arguments;
+    variant = supplied[1].text
+    app = create-application;
+    if variant == 'overview'
+        app = mount-overview; move app
+    else if variant == 'override'
+        app = mount-override; move app
+    else
+        app = mount-default; move app
+    app = app.with-address; supplied[0].text
+    await app.serve;
+main
+""")
+        write_input(directory / "package.toml", "\n".join(manifest))
+        write_input(directory / "src/main.trn", "".join(source))
+        built = run_compiler([str(COMPILER), "build", str(directory)],
+            label="all OpenAPI info variants", capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        executable = built.stdout.strip().splitlines()[-1]
+        for name, annotation, expected_info in variants:
+            with self.subTest(variant=name, annotation=annotation):
                 with socket.socket() as reservation:
                     reservation.bind(("127.0.0.1", 0))
                     port = reservation.getsockname()[1]
-                server = subprocess.Popen([built.stdout.strip().splitlines()[-1], f"127.0.0.1:{port}"],
+                server = subprocess.Popen([executable, f"127.0.0.1:{port}", name],
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 try:
                     deadline = time.monotonic() + 10
@@ -452,23 +540,16 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
         manual = ["read-api", "read-api::value", "write-api", "write-api::write",
             "write-api::extra", "hidden-api", "hidden-api::hidden"]
         automatic = ["legacy-api", "legacy-api::legacy", "root-api", "root-api::root"]
-        manifest = self.directory / "package.toml"
-        manifest_prefix = '\n'.join([
-            'package = "http-annotation-test"',
-            'artifact = "executable"',
-            '[namespaces]',
-            'http-annotation-test = "src"',
-            '[terrane-dependencies.streaky.http-server]',
-            f'path = "{os.path.relpath(PACKAGE, self.directory)}"',
-            '[consumers.http]',
-            'tool = "streaky/http-server::http"',
-        ]) + '\ndeclarations = '
-        def select_groups(declarations):
-            manifest.write_text(manifest_prefix + json.dumps([
-                "/http-annotation-test::" + item for item in declarations
-            ]))
-        select_groups(manual + automatic)
-        (self.directory / "src/main.trn").write_text("""namespace http-annotation-test
+        def write_selection(directory, declarations):
+            manifest = self.fixture_manifest(directory, executable=True) + [
+                '[consumers.http]',
+                'tool = "streaky/http-server::http"',
+                "declarations = " + json.dumps(["/http-annotation-test::" + item for item in declarations]),
+            ]
+            write_input(directory / "package.toml", "\n".join(manifest))
+            write_input(directory / "src/main.trn", source)
+
+        source = """namespace http-annotation-test
 from /streaky/http-server import api, create-application
 from /streaky/http-server/annotations import route-group, endpoint
 from /generated/http-server import mount-annotated, mount-read-api, mount-write-api, mount-hidden-api, publish-openapi
@@ -535,9 +616,11 @@ async function main throws throwable;
     await app.serve-listener; move listener
 
 main
-""")
-        built = subprocess.run([str(COMPILER), "build", str(self.directory)],
-            capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
+"""
+        directory = self.application_workspace("composed-groups")
+        write_selection(directory, manual + automatic)
+        built = run_compiler([str(COMPILER), "build", str(directory)],
+            label="composed route groups", capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
         self.assertEqual(built.returncode, 0, built.stderr)
         generated_warning = r"(?m)^.*generated/http/http-server\.trn:\d+:\d+: warning\["
         self.assertNotRegex(built.stderr, generated_warning)
@@ -592,13 +675,16 @@ main
                         server.kill()
                         server.communicate()
 
-        select_groups(manual)
-        checked = subprocess.run([str(COMPILER), "check", str(self.directory)],
-            capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
+        # Checking a different selection must not replace the native fixture's generated inputs.
+        manual_directory = self.application_workspace("manual-only-groups")
+        write_selection(manual_directory, manual)
+        checked = run_compiler([str(COMPILER), "check", str(manual_directory)],
+            label="manual-only route groups", capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertNotRegex(checked.stderr, generated_warning)
 
     def test_all_supported_methods_and_scalar_responses(self):
+        directory = self.application_workspace("scalar-responses")
         handlers = [
             "read", "create", "replace", "change", "remove", "head-read", "head-scalar",
             "method-options", "echo-model", "echo-model::value", "failing-handler",
@@ -617,19 +703,19 @@ main
             "yaml-api", "yaml-api::value", "text-api", "text-api::denied",
             "form-api", "form-api::echo", "form-api::echo::value",
         ]
-        (self.directory / "package.toml").write_text('\n'.join([
+        write_input(directory / "package.toml", '\n'.join([
             'package = "http-annotation-test"',
             'artifact = "executable"',
             '[namespaces]',
             'http-annotation-test = "src"',
             '[terrane-dependencies.streaky.http-server]',
-            f'path = "{os.path.relpath(PACKAGE, self.directory)}"',
+            f'path = "{os.path.relpath(PACKAGE, directory)}"',
             '[consumers.http]',
             'tool = "streaky/http-server::http"',
             'declarations = [' + ', '.join(json.dumps("/http-annotation-test::" + name)
                 for name in declarations) + ']',
         ]))
-        (self.directory / "src/main.trn").write_text(r"""namespace http-annotation-test
+        write_input(directory / "src/main.trn", r"""namespace http-annotation-test
 from /streaky/http-server/annotations import endpoint, body, query, route-group, response-example, api-documentation
 from /streaky/http-server import api, response-context, create-application, http-error
 from /generated/http-server import mount-annotated
@@ -915,12 +1001,13 @@ async function main throws throwable;
 
 main
 """)
-        build = subprocess.run([str(COMPILER), "build", str(self.directory)], capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
+        build = run_compiler([str(COMPILER), "build", str(directory)],
+            label="supported methods and scalar responses", capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
         self.assertEqual(build.returncode, 0, build.stderr)
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
-        executable = self.directory / ".trn/build/application/artifacts/debug/terrane_program"
+        executable = directory / ".trn/build/application/artifacts/debug/terrane_program"
         process = subprocess.Popen([str(executable), f"127.0.0.1:{port}"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         try:
             deadline = time.monotonic() + 10
@@ -1171,21 +1258,22 @@ main
             process.stderr.close()
 
     def test_declared_response_schemas_and_optional_raw_query(self):
+        directory = self.application_workspace("declared-response-schemas")
         declarations = ["api", "api::rows", "api::rows::quantity", "sample",
             "sample::quantities", "quantity-value", "detail", "api::typed",
             "api::typed-item", "item"]
-        (self.directory / "package.toml").write_text("\n".join([
+        write_input(directory / "package.toml", "\n".join([
             'package = "http-annotation-test"',
             '[namespaces]',
             'http-annotation-test = "src"',
             '[terrane-dependencies.streaky.http-server]',
-            f'path = "{os.path.relpath(PACKAGE, self.directory)}"',
+            f'path = "{os.path.relpath(PACKAGE, directory)}"',
             '[consumers.http]',
             'tool = "streaky/http-server::http"',
             'declarations = [' + ', '.join(json.dumps("/http-annotation-test::" + name)
                 for name in declarations) + ']',
         ]))
-        (self.directory / "src/main.trn").write_text(r"""namespace http-annotation-test
+        write_input(directory / "src/main.trn", r"""namespace http-annotation-test
 from /core/collections import list, map
 from /core/documents import document-value
 from /core/documents/json import parse-json, default-json-options
@@ -1250,8 +1338,8 @@ async function main throws throwable;
     await app.serve-listener; move listener
 main
 """)
-        built = subprocess.run([str(COMPILER), "build", str(self.directory)],
-            capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
+        built = run_compiler([str(COMPILER), "build", str(directory)],
+            label="declared response schemas and raw queries", capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
         self.assertEqual(built.returncode, 0, built.stderr)
         with subprocess.Popen([built.stdout.strip().splitlines()[-1]],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:

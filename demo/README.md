@@ -205,12 +205,24 @@ The Python integration suites use PyYAML to parse and verify YAML response bodie
 artifact=$("${TERRANE:-terrane}" build packages/http-server/demo)
 python -B packages/http-server/tests/integration/test_demo.py "$artifact"
 python -B packages/http-server/demo/scripts/test-oauth.py --all
-python -B packages/http-server/tests/integration/test_consumer.py
+python -Bu packages/http-server/tests/integration/test_consumer.py -v
+python -Bu packages/http-server/tests/integration/test_class_graph.py -v
 "${TERRANE:-terrane}" test packages/http-server
 ```
 
 The HTTP suite starts the real built application from an isolated directory containing only copied public assets, with no template sources. It checks typed bodies and outputs, defaults, templated HTML pages, static documentation and assets, and the mounted OpenAPI schema. The consumer suite checks malformed declarations through the real compiler/consumer pipeline, plus throwing handlers returning success or HTTP 500 without taking down the server.
 Set `TERRANE_CONSUMER_COMPILER_TIMEOUT` to override the consumer suite's per-compiler-call deadline in seconds (default: 1200).
+Run the consumer and graph suites **sequentially**. They share a compiler and
+native build caches; running them concurrently also makes timings hard to interpret.
+With Bash, use `set -o pipefail` and pipe `2>&1 | tee test.log` rather than
+`| tail` if you want to keep the complete log, watch progress, and preserve failures.
+The suites keep fixture-local Terrane and Cargo artifacts under
+`packages/http-server/.trn/integration-workspaces/`. Each native test application
+has its own directory, so rerunning one does not replace a different app's build.
+Tests still invoke the compiler; no saved binary or prior test result is taken
+as proof that current sources pass. Set `TERRANE_HTTP_TEST_COLD=1` for temporary,
+fresh fixture workspaces without deleting the warm ones. This does not clear the
+toolchain's shared caches or rebuild the world from scratch.
 The OAuth runner also builds `oauth-client/` and passes its executable to the HTTP suite. Direct invocation without `--oauth-client <artifact>` explicitly skips only the client-interoperability class; the owned OAuth runner supplies it and runs that class. Expiration boundaries are checked without wall-clock sleeps by `terrane test packages/http-server/demo --filter oauth`.
 
 The same demo suite also upgrades a raw socket to `/ws/echo`, verifies multiple text
