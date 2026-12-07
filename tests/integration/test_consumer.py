@@ -172,8 +172,7 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
             scoped = [group] + [f"{group}::{item}" for item in selections]
             consumer_configs += self.consumer_config(group, scoped, "collect", BATCH_PENDING, str(len(cases)))
             expected.append((params, source, f"{group}::{origin}" if origin else group, message, line_offset))
-            # All origins must be in one file: a compiler failure renders
-            # all consumer diagnostics with the first diagnostic's source.
+            # Track each case's starting line in the shared fixture source.
             sources.append(source)
             line_offset += source.count("\n")
         result, source_path = self.check_fixture(consumer_configs, "".join(sources) + REJECTION_MAIN)
