@@ -160,6 +160,31 @@ documentation:
           response: null
           diagnostic: null
           markdown: null
+        - type: example
+          id: graph-consumer-manifest
+          title: Select all parameterless endpoints on a controller and a response model
+          language: toml
+          mode: illustrative
+          target: null
+          timeout-ms: null
+          source: |-
+            [consumers.http]
+            tool = "streaky/http-server::http-graph"
+            declarations = ["/catalog::catalog-api", "/catalog::page"]
+          response: null
+          diagnostic: null
+          markdown: |-
+            Use this alternative with the same HTTP dependency. Select the controller and
+            its wire models separately. Neither handler return types nor `response-schema`
+            annotations add roots: explicitly select a model referenced only by an
+            annotation, including a non-200 error body. Fields of selected wire models
+            bring in nested models and field documentation. Use exact selection for
+            handlers with parameters or to select only some endpoints on a controller.
+
+            The compiler traverses controller fields before HTTP filters the result.
+            Contexts and private service objects do not become wire models, but their
+            metadata can still cause a selection error or exceed the consumer request
+            size limit. Use the exact export to avoid traversing unrelated state.
         - type: markdown
           markdown: |-
             Generated mounts install each selected route group at its declared prefix and
@@ -269,13 +294,19 @@ documentation:
 
             Use `@[response-model;]` for classes that describe the shape of a document
             response, rather than serving as typed handler inputs or outputs. Select
-            the class in the consumer manifest, and select individual fields to include
-            their documentation. Public, non-static fields supply the properties, including
+            the class in the consumer manifest. With exact selection, select individual
+            fields to include their documentation. Public, non-static fields supply the properties, including
             external field names and references to selected models. Lists and string-keyed
             maps can nest recursively, as in `list of list of int` or
             `map of string, list of item`. Nonoptional fields must be present
             in the documented response even when Terrane would initialize them with a
             default. These schema-only models do not generate JSON codecs.
+
+            With either export, nested class fields use canonical identities, so two
+            nested classes can share a short name. Handler signatures supply only
+            display names: a typed handler result or body must have a unique short name
+            among the selected models. An optional collection is distinct from a
+            collection with optional elements; the latter is not supported.
 
             Repeat `response-schema` with distinct statuses to describe other responses.
             A declaration for a generated status, such as 422, replaces that status's

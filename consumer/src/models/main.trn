@@ -16,8 +16,41 @@ from /http-server-consumer/formats import named-xml-schema
 function model-error; declaration document-value, message string
     throw (instance consumer-error; declaration, message)
 
-function type-name string; field document-value
-    return text; (get; field, 'type')
+# Lower the supported nonnullable shape to the schema and codec type names.
+# Nested nullable types must be rejected before they lose their container boundary.
+function field-shape-name string throws consumer-error; shape document-value, field document-value
+    kind = text; (get; shape, 'kind')
+    if kind == 'scalar'
+        return text; (get; shape, 'name')
+    if kind == 'class'
+        return text; (get; shape, 'identity')
+    if kind == 'list'
+        item = get; shape, 'element'
+        if (text; (get; item, 'kind')) == 'optional'
+            model-error; field, 'unsupported model field type: list elements cannot be optional'
+        return 'list of ' + (field-shape-name; item, field)
+    if kind == 'map' and (text; (get; (get; shape, 'key'), 'name')) == 'string'
+        item = get; shape, 'value'
+        if (text; (get; item, 'kind')) == 'optional'
+            model-error; field, 'unsupported model field type: map values cannot be optional'
+        return 'map of string, ' + (field-shape-name; item, field)
+    model-error; field, ('unsupported model field type: ' + (text; (get; field, 'type')))
+    return ''
+
+function type-name string throws consumer-error; field document-value
+    shape = get; field, 'type_shape'
+    optional = truth; (get; field, 'optional')
+    if shape.kind == 'none'
+        # Exact selection can still read older interfaces without type_shape.
+        kind = text; (get; field, 'type')
+        if optional
+            kind = kind.trim.end; '|none'
+        if (kind.contains; '|none')
+            model-error; field, ('unsupported model field type: ' + (text; (get; field, 'type')))
+        return kind
+    if optional
+        shape = get; shape, 'element'
+    return field-shape-name; shape, field
 
 function collection-item-kind string; kind ref string, prefix string
     return kind.trim.start; prefix
@@ -33,32 +66,101 @@ function model-alias string; identity string
     catch replace-error
         throw (instance consumer-error; (make-document-none;), 'HTTP model identity escape table has unequal search/replacement counts')
 
-function class-record document-value throws consumer-error; kind string, declarations document-value
-    index int = 0
-    count int = 0
-    found = make-document-none;
-    while index < (declarations.length;)
-        record = at; declarations, index
+# Only model roots describe wire data. A controller's request context and
+# private service objects can also be reachable, but are not OpenAPI models.
+function http-declarations document-value throws consumer-error; request document-value
+    records = get; request, 'declarations'
+    roots = get; request, 'roots'
+    if roots.kind != 'list'
+        return records
+    classes map of string, int = map;
+    for index in (range; 0, (records.length;))
+        record = at; records, index
+        if (text; (get; record, 'kind')) == 'class'
+            classes.set; (text; (get; record, 'identity')), index
+    kept map of string, bool = map;
+    groups map of string, bool = map;
+    models list of string = list;
+    for index in (range; 0, (roots.length;))
+        identity = text; (at; roots, index)
+        kept.set; identity, true
+        record = at; records, classes[identity]
+        if route-group-class; record
+            groups.set; identity, true
+        else
+            models.append; identity
+    next-model int = 0
+    while next-model < models.length
+        fields = get; (at; records, classes[models[next-model]]), 'fields'
+        next-model = next-model + 1
+        for index in (range; 0, (fields.length;))
+            field = at; fields, index
+            if (text; (get; field, 'visibility')) != 'public' or (truth; (get; field, 'static'))
+                continue
+            shape = get; field, 'type_shape'
+            kind = text; (get; shape, 'kind')
+            while kind == 'optional' or kind == 'list' or kind == 'map'
+                if kind == 'map'
+                    shape = get; shape, 'value'
+                else
+                    shape = get; shape, 'element'
+                kind = text; (get; shape, 'kind')
+            if kind == 'class'
+                target = text; (get; shape, 'identity')
+                if (classes.get.checked; target) != none and (kept.get.checked; target) == none
+                    kept.set; target, true
+                    models.append; target
+    selected list of document-value = list;
+    for index in (range; 0, (records.length;))
+        record = at; records, index
         identity = text; (get; record, 'identity')
-        if (text; (get; record, 'kind')) == 'class' and not (route-group-class; record) and (identity == kind or (short-name; identity) == kind)
+        kind = text; (get; record, 'kind')
+        if kind == 'class' and (kept.get.checked; identity) == none
+            continue
+        if kind == 'callable'
+            parts = identity.split; '::'
+            if parts.length != 3 or (groups.get.checked; (parts[0] + '::' + parts[1])) == none
+                continue
+            endpoint = annotation-payload; record, 'endpoint', '/streaky/http-server/annotations'
+            if endpoint.kind != 'none'
+                parameters = get; (get; record, 'signature'), 'parameters'
+                if (parameters.length;) > 0
+                    model-error; record, ('http-graph cannot read parameter annotations on ' + identity + '; use streaky/http-server::http and select the parameter declarations')
+        selected.append; record
+    return list-value; selected, request
+
+function model-class-matches bool; record document-value, kind string, qualified bool
+    if (text; (get; record, 'kind')) != 'class'
+        return false
+    identity = text; (get; record, 'identity')
+    return (identity == kind or (not qualified and (short-name; identity) == kind)) and not (route-group-class; record)
+
+function find-model-class document-value throws consumer-error; kind string, declarations document-value, origin document-value, usage string
+    qualified = kind.contains; '::'
+    found = make-document-none;
+    for index in (range; 0, (declarations.length;))
+        record = at; declarations, index
+        if model-class-matches; record, kind, qualified
+            if found.kind != 'none'
+                if qualified
+                    model-error; record, ('duplicate selected model class: ' + kind)
+                if origin.kind != 'none'
+                    model-error; origin, ('ambiguous short model name in ' + usage + ': ' + kind)
+                model-error; record, ('ambiguous short model name: ' + kind)
             found = record
-            count = count + 1
-        index = index + 1
-    if count > 1
-        model-error; found, ('ambiguous short model name: ' + kind)
-    if count == 1
-        return found
-    model-error; (make-document-none;), ('no selected model class for ' + kind)
-    return make-document-none;
+    return found
+
+function class-record document-value throws consumer-error; kind string, declarations document-value
+    found = find-model-class; kind, declarations, (make-document-none;), ''
+    if found.kind == 'none'
+        model-error; found, ('no selected model class for ' + kind)
+    return found
 
 function is-model bool; kind string, declarations document-value
-    index int = 0
-    while index < (declarations.length;)
-        record = at; declarations, index
-        identity = text; (get; record, 'identity')
-        if (text; (get; record, 'kind')) == 'class' and not (route-group-class; record) and (identity == kind or (short-name; identity) == kind)
+    qualified = kind.contains; '::'
+    for index in (range; 0, (declarations.length;))
+        if model-class-matches; (at; declarations, index), kind, qualified
             return true
-        index = index + 1
     return false
 
 function route-group-class bool; declaration document-value
@@ -69,10 +171,11 @@ function response-model-class bool; declaration document-value
     metadata = annotation-payload; declaration, 'response-model', '/streaky/http-server/annotations'
     return metadata.kind != 'none'
 
-function is-codec-model bool throws consumer-error; kind string, declarations document-value
-    if not (is-model; kind, declarations)
-        return false
-    return not (response-model-class; (class-record; kind, declarations))
+function codec-model-identity string throws consumer-error; kind string, declarations document-value, handler document-value, usage string
+    cls = find-model-class; kind, declarations, handler, usage
+    if cls.kind == 'none' or (response-model-class; cls)
+        return ''
+    return text; (get; cls, 'identity')
 
 # Class field summaries carry type/default contracts, not declaration documentation.
 # Resolve their canonical origin, as the codec consumer does, without requiring
@@ -111,12 +214,8 @@ function model-schema document-value throws consumer-error; kind string, declara
     return documented-schema; (object-value; entries, cls), cls
 
 function schema-field document-value throws consumer-error; field document-value, declarations document-value
-    kind = type-name; field
-    optional = (kind.contains.end; '|none')
-    base = kind
-    if optional
-        base = kind.replace; '|none', ''
-    schema = model-field-schema; base, declarations, field
+    optional = truth; (get; field, 'optional')
+    schema = model-field-schema; (type-name; field), declarations, field
     if optional
         alternatives list of document-value = list
         alternatives.append; schema
@@ -204,8 +303,11 @@ function floating-codecs string throws consumer-error; declarations document-val
             if (text; (get; cls, 'kind')) == 'class' and not (route-group-class; cls) and not (response-model-class; cls)
                 fields = get; cls, 'fields'
                 for field-index in (range; 0, (fields.length;))
-                    kind = type-name; (at; fields, field-index)
-                    kind = kind.replace; (list; '|none', 'list of '), ''
+                    field = at; fields, field-index
+                    if (text; (get; field, 'visibility')) != 'public' or (truth; (get; field, 'static'))
+                        continue
+                    kind = type-name; field
+                    kind = kind.replace; 'list of ', ''
                     if kind == ('float' + precision) or (precision == '64' and kind == 'float')
                         needed = true
         if needed
@@ -267,11 +369,8 @@ function unknown-field-condition string throws consumer-error; fields document-v
 function decode-field string throws consumer-error; engine ref template-engine, field document-value, index int, declarations document-value
     member = text; (get; field, 'name')
     wire = text; (get; field, 'external_name')
-    kind = type-name; field
-    optional = (kind.contains.end; '|none')
-    base = kind
-    if optional
-        base = kind.replace; '|none', ''
+    base = type-name; field
+    optional = truth; (get; field, 'optional')
     indent = '        '
     if optional
         indent = '            '
@@ -328,11 +427,8 @@ function document-kind string; kind string
 function encode-field string throws consumer-error; engine ref template-engine, field document-value, index int, declarations document-value
     member = text; (get; field, 'name')
     wire = text; (get; field, 'external_name')
-    kind = type-name; field
-    optional = (kind.contains.end; '|none')
-    base = kind
-    if optional
-        base = kind.replace; '|none', ''
+    base = type-name; field
+    if truth; (get; field, 'optional')
         local = 'member-value' + index
         prefix = '    ' + local + ' = value.' + member + "\n    if " + local + " != none\n"
         suffix = "    else\n        entries.append; " + (source-quote; wire) + ", (make-document-none;)\n"
@@ -367,8 +463,9 @@ function encode-expression string throws consumer-error; kind string, expression
         return '(encode-model-' + kind + '; ' + expression + ')'
     if (kind.contains; 'list of ')
         model-error; field, 'list model fields require generated element codecs'
-    if is-codec-model; kind, declarations
-        return '(' + (model-alias; (text; (get; (class-record; kind, declarations), 'identity'))) + '-to-document; ' + expression + ')'
+    identity = codec-model-identity; kind, declarations, field, 'HTTP model field'
+    if identity != ''
+        return '(' + (model-alias; identity) + '-to-document; ' + expression + ')'
     model-error; field, ('unsupported model field type: ' + kind)
     return ''
 
@@ -385,8 +482,9 @@ function decode-expression string throws consumer-error; kind string, expression
         return '(parse-model-' + kind + '; ' + expression + '.scalar)'
     if (kind.contains; 'list of ')
         model-error; field, 'list model fields require generated element codecs'
-    if is-codec-model; kind, declarations
-        return '(' + (model-alias; (text; (get; (class-record; kind, declarations), 'identity'))) + '-from-document; ' + expression + ')'
+    identity = codec-model-identity; kind, declarations, field, 'HTTP model field'
+    if identity != ''
+        return '(' + (model-alias; identity) + '-from-document; ' + expression + ')'
     model-error; field, ('unsupported model field type: ' + kind)
     return ''
 

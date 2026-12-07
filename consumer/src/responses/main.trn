@@ -36,11 +36,11 @@ function response-specs list of response-spec throws consumer-error; declaration
                     case 'status'
                         spec.status = value
                     case 'schema'
-                        # Builtin descriptors are qualified separately from model declarations.
+                        # Model descriptors already carry compiler-resolved identities, including aliases.
                         if value == ''
                             spec.kind = 'none'
                         else
-                            spec.kind = value.replace; '/core/types::', ''
+                            spec.kind = value.trim.start; '/core/types::'
                     case 'shape'
                         spec.shape = value
                     case 'content-type'

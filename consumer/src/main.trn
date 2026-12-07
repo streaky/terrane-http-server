@@ -17,8 +17,8 @@ from /http-server-consumer/documents import
     object-value, list-value, encode-document, type-schema, source-quote,
     operation-documentation, declaration-documentation
 from /http-server-consumer/models import
-    is-codec-model, model-reference, model-schemas, model-codecs, model-encoder,
-    model-decoder, is-model, class-record
+    codec-model-identity, model-reference, model-schemas, model-codecs, model-encoder,
+    model-decoder, http-declarations
 from /http-server-consumer/examples import declaration-examples
 from /http-server-consumer/formats import
     response-policy, read-response-policy, selected-response-policy,
@@ -214,10 +214,15 @@ function make-operation operation throws consumer-error; declaration document-va
         result-kind = result-kind.replace; 'none|', ''
     result-none = result-kind == 'none' or result-kind == 'void'
     result-document = is-document; result-kind
+    result-scalar = result-kind == 'string' or result-kind == 'int' or result-kind == 'bool'
     result-model = false
-    if not result-none
-        result-model = is-codec-model; result-kind, declarations
-    if result-kind != 'string' and result-kind != 'int' and result-kind != 'bool' and not result-document and not result-model and not result-none
+    if not result-none and not result-document and not result-scalar
+        # Callable metadata exposes only display text, not the nominal type.
+        model-kind = codec-model-identity; result-kind, declarations, declaration, 'HTTP handler result'
+        if model-kind != ''
+            result-model = true
+            result-kind = model-kind
+    if not result-scalar and not result-document and not result-model and not result-none
         fail; declaration, 'HTTP result must be a scalar, document-value, none, void, or a selected Terrane model class'
     content-type = metadata-string; metadata, 'content-type', declaration
     if content-type != 'application/json' and content-type != 'text/html' and content-type != 'text/plain'
@@ -267,6 +272,7 @@ function make-operation operation throws consumer-error; declaration document-va
     locations list of string = list
     path-names list of string = list
     body-index int = -1
+    body-model-kind string = ''
     request-explicit bool = false
     for parameter-index in (range; 0, (parameters.length;))
         parameter = at; parameters, parameter-index
@@ -293,10 +299,14 @@ function make-operation operation throws consumer-error; declaration document-va
         arguments = arguments + variable
         default = get; parameter, 'default'
         if body-meta.kind != 'none'
-            if body-index != -1 or (not (is-document; kind) and not (is-codec-model; kind, declarations)) or default.kind != 'none'
+            if body-index != -1 or default.kind != 'none'
                 fail; record, 'HTTP body requires one document-value or selected Terrane model parameter without a default'
+            if not (is-document; kind)
+                body-model-kind = codec-model-identity; kind, declarations, declaration, 'HTTP body parameter'
+                if body-model-kind == ''
+                    fail; record, 'HTTP body requires one document-value or selected Terrane model parameter without a default'
             input-policy = read-request-policy; body-meta, record
-            if is-codec-model; kind, declarations
+            if body-model-kind != ''
                 for input-format in input-policy.formats
                     if input-format == 'form'
                         fail; record, 'HTTP form bodies require a document-value parameter'
@@ -392,20 +402,19 @@ function make-operation operation throws consumer-error; declaration document-va
     entries.append; 'parameters', parameter-list
     if body-index != -1
         body-parameter = at; parameters, body-index
-        body-kind = text; (get; body-parameter, 'type')
         body-record = parameter-record; declarations, identity, (text; (get; body-parameter, 'name')), declaration
         body-meta = annotation-payload; body-record, 'body', '/streaky/http-server/annotations'
         request-policy = read-request-policy; body-meta, declaration
         request-explicit = request-policy.explicit
         body-schema = object-value; (instance document-map-entries;), declaration
-        if (is-codec-model; body-kind, declarations)
-            decoder = model-decoder; body-kind, declarations
+        if body-model-kind != ''
+            decoder = model-decoder; body-model-kind, declarations
             if request-policy.explicit
                 adapter = adapter + "        try\n            body-value = await request.document-body; " + (request-format-list-source; request-policy) + "\n        catch http-error as error\n            throw error\n        catch\n            return validation-response; 'Invalid request body'\n"
             else
                 adapter = adapter + "        try\n            body-value = await request.json-body;\n        catch\n            return validation-response; 'Invalid JSON request body'\n"
             adapter = adapter + "        try\n            parameter-value" + body-index + ' = ' + decoder + "; body-value\n        catch\n            return validation-response; 'Invalid request model'\n"
-            body-schema = model-reference; body-kind, declarations
+            body-schema = model-reference; body-model-kind, declarations
         else
             if request-policy.explicit
                 adapter = adapter + "        try\n            parameter-value" + body-index + ' = await request.document-body; ' + (request-format-list-source; request-policy) + "\n        catch http-error as error\n            throw error\n        catch\n            return validation-response; 'Invalid request body'\n"
@@ -450,14 +459,8 @@ function make-operation operation throws consumer-error; declaration document-va
                 fail; declaration, 'HTTP 200 schema does not match the bodyless result'
         else if success.kind == 'none' or (not result-document and success.shape != 'single')
             fail; declaration, 'HTTP 200 schema does not match the handler result'
-        else if not result-document
-            schema-matches = success.kind == result-kind
-            if result-model and (is-model; success.kind, declarations)
-                declared-class = class-record; success.kind, declarations
-                result-class = class-record; result-kind, declarations
-                schema-matches = (text; (get; declared-class, 'identity')) == (text; (get; result-class, 'identity'))
-            if not schema-matches
-                fail; declaration, 'HTTP 200 schema does not match the handler result'
+        else if not result-document and success.kind != result-kind
+            fail; declaration, 'HTTP 200 schema does not match the handler result'
     if method == 'HEAD' or result-none
         if result-description == ''
             result-description = 'Response headers only; no response body'
@@ -715,7 +718,7 @@ function mount-annotated-source string; groups list of mounted-group
 
 function generate string throws consumer-error; request document-value
     engine = make-code-engine;
-    declarations = get; request, 'declarations'
+    declarations = http-declarations; request
     endpoints list of document-value = list
     groups list of document-value = list
     for index in (range; 0, (declarations.length;))
