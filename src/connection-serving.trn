@@ -24,8 +24,7 @@ private async function drive-connection none throws throwable; stream tcp-stream
     native = stream.into-native;
     io tokio-io of native-tcp-stream = (tokio-io of native-tcp-stream)::new; move native
     service hyper-service of (add-extension of ((add-extension of (native-router, (connect-info of socket-address))), (connection-lease of uint8))) = (hyper-service of (add-extension of ((add-extension of (native-router, (connect-info of socket-address))), (connection-lease of uint8))))::new; connection-service
-    builder connection-builder of tokio-executor = (connection-builder of tokio-executor)::new; (tokio-executor::new;)
-    await builder.serve_connection_with_upgrades; io, service
+    await ((connection-builder of tokio-executor)::new; (tokio-executor::new;)).serve_connection_with_upgrades; io, service
     return none
 
 private async function serve-connection none throws throwable; stream tcp-stream, peer string, router native-router, lease (connection-lease of uint8)

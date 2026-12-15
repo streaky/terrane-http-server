@@ -50,8 +50,7 @@ function test-request-authority-prefers-uri-and-rejects-non-ascii-host;
     builder = request-builder::new;
     builder = builder.uri; 'http://uri.test/item'
     builder = builder.header; 'host', 'ignored.test'
-    request = builder.body; (native-body::empty;)
-    direct = capture-request-context; request, '/item'
+    direct = capture-request-context; (builder.body; (native-body::empty;)), '/item'
     authority = direct.authority;
     assert-equal-bool; authority != none, true
     if authority != none
@@ -64,10 +63,8 @@ function context-with-forwarding request-context; forwarded string, legacy strin
         builder = builder.header; 'forwarded', forwarded
     if legacy != ''
         builder = builder.header; 'x-forwarded-proto', legacy
-    request-body = native-body::empty;
-    built = builder.body; move request-body
-    native = trust-test-request; move built, trusted
-    return capture-request-context; native, '/metadata'
+    built = builder.body; (native-body::empty;)
+    return capture-request-context; (trust-test-request; move built, trusted), '/metadata'
 
 private function trust-test-request native-request; request native-request, trusted bool
     install-proxy-metadata; request, none, trusted
@@ -98,8 +95,7 @@ function test-undecodable-rightmost-legacy-scheme-fails-closed;
     invalid = native-header-value::from_bytes; (list; 255)
     builder = builder.header; 'x-forwarded-proto', invalid
     built = builder.body; (native-body::empty;)
-    native = trust-test-request; move built, true
-    context = capture-request-context; native, '/metadata'
+    context = capture-request-context; (trust-test-request; move built, true), '/metadata'
     assert-equal-bool; (context.scheme;) == none, true
 
 function test-trusted-forwarding-without-scheme-is-unknown;
@@ -116,8 +112,7 @@ function test-unrelated-bool-and-ip-extensions-do-not-collide;
     (built.extensions_mut;).insert; true
     spoof ip-addr = ip-addr::from_str; '192.0.2.99'
     (built.extensions_mut;).insert; spoof
-    native = trust-test-request; move built, false
-    context = capture-request-context; native, '/'
+    context = capture-request-context; (trust-test-request; move built, false), '/'
     assert-equal-bool; (context.via-trusted-proxy;) == false, true
     assert-equal-bool; (context.client-ip;) == none, true
 
@@ -128,8 +123,7 @@ function test-request-snapshot-retains-invalid-bytes-without-fabricating-text;
     invalid-header = native-header-value::from_bytes; (list; 255)
     builder = builder.header; 'x-tag', invalid-header
     builder = builder.header; 'x-tag', 'last'
-    native = builder.body; (native-body::empty;)
-    context = capture-request-context; native, '/metadata'
+    context = capture-request-context; (builder.body; (native-body::empty;)), '/metadata'
     assert-equal-int; (context.header-byte-count;), 25
     values = context.header-values; 'X-Tag'
     assert-equal-int; values.length, 2

@@ -237,7 +237,7 @@ async function test-multipart-stages-fields-and-files-in-wire-order throws throw
     request = instance incoming-request; move native, '/'
     form = await request.multipart; 1024, 2
     assert-equal-int; form.parts.length, 2
-    assert-equal-string; (ref form.parts[0]).name, 'title'
+    assert-equal-string; form.parts[0].name, 'title'
     titles = form.field-values; 'title'
     assert-equal-int; titles.length, 1
     assert-equal-string; titles[0], 'hello'
