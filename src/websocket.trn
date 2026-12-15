@@ -147,9 +147,10 @@ public class websocket-group
         delivered int = 0
         keys = this.endpoints.keys;
         for id in keys
-            if (ref this.endpoints[id]).try-send; text
+            endpoint = ref this.endpoints[id]
+            if endpoint.try-send; text
                 delivered = delivered + 1
-            else if (ref this.endpoints[id]).is-closed;
+            else if endpoint.is-closed;
                 this.endpoints.remove.checked; id
         return delivered
 

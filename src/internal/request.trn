@@ -55,7 +55,7 @@ public class multipart-form
 
     function field-values list of string; name string
         values list of string = list
-        for part in ref this.parts
+        for part in this.parts
             if part.name == name
                 value = part.value
                 if value != none
