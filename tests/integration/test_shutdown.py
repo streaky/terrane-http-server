@@ -23,11 +23,12 @@ class ShutdownTests(unittest.TestCase):
             raise RuntimeError(result.stderr)
         cls.binary = Path(result.stdout.strip().splitlines()[-1]).resolve()
 
-    def drain(self, maximum, fail=False, websocket=False):
+    def drain(self, maximum, fail=False, websocket=False, connection_ms=0):
         with tempfile.TemporaryDirectory(prefix="http-shutdown-") as directory:
             root = Path(directory)
             with (root / "stderr").open("w+") as errors:
-                process = subprocess.Popen([str(self.binary), str(maximum)], cwd=root, stdout=subprocess.PIPE, stderr=errors, text=True)
+                process = subprocess.Popen([str(self.binary), str(maximum), str(connection_ms)],
+                                           cwd=root, stdout=subprocess.PIPE, stderr=errors, text=True)
                 connection = None
                 try:
                     with selectors.DefaultSelector() as ready:
@@ -59,6 +60,13 @@ class ShutdownTests(unittest.TestCase):
                             self.assertTrue(byte, "connection ended before upgrade")
                             upgrade.extend(byte)
                         self.assertTrue(upgrade.startswith(b"HTTP/1.1 101 "), upgrade)
+                        if connection_ms:
+                            # Start counting after 101, strictly later than TCP acceptance.
+                            # The slot and echo session must both outlive the HTTP deadline.
+                            time.sleep(connection_ms / 1000)
+                            helpers = websocket_helpers.ProxyContextIntegrationTests
+                            helpers.send_frame(connection, 1, b"after-deadline")
+                            self.assertEqual(helpers.read_frame(connection), (1, b"after-deadline"))
                     else:
                         connection = http.client.HTTPConnection(host, port, timeout=5)
                         connection.request("GET", "/slow")
@@ -169,6 +177,9 @@ class ShutdownTests(unittest.TestCase):
 
     def test_limited_drains_upgraded_session_at_capacity(self):
         self.drain(1, websocket=True)
+
+    def test_upgraded_session_keeps_its_slot_past_http_lifetime(self):
+        self.drain(1, websocket=True, connection_ms=300)
 
 
 if __name__ == "__main__":
