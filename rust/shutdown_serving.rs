@@ -25,6 +25,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::{broadcast, watch},
     task::JoinSet,
+    time::{Instant, timeout_at},
 };
 use tower_http::add_extension::AddExtension;
 
@@ -38,6 +39,7 @@ pub async fn serve_listeners_until<F, E>(
     router: Router,
     maximum: u32,
     shutdown: F,
+    connection_ms: u32,
 ) -> Result<(), E>
 where
     F: Future<Output = Result<(), E>> + Send + 'static,
@@ -91,7 +93,9 @@ where
                 }
                 Poll::Pending
             }) => {
-                workers.spawn(connection(stream, peer, router.clone(), stopping.clone()));
+                let deadline = (connection_ms != 0)
+                    .then(|| Instant::now() + Duration::from_millis(connection_ms.into()));
+                workers.spawn(connection(stream, peer, router.clone(), stopping.clone(), deadline));
             }
         }
     };
@@ -106,9 +110,10 @@ async fn connection(
     peer: SocketAddr,
     router: Router,
     mut stopping: watch::Receiver<bool>,
+    deadline: Option<Instant>,
 ) {
     let (lease, mut released) = broadcast::channel::<u8>(1);
-    {
+    let serve = async move {
         let service = AddExtension::new(AddExtension::new(router, ConnectInfo(peer)), lease);
         let builder = Builder::new(TokioExecutor::new());
         let connection = builder.serve_connection_with_upgrades(
@@ -129,6 +134,13 @@ async fn connection(
                 _ = &mut connection => {}
             }
         }
+    };
+    // An explicit HTTP lifetime covers initial headers, keep-alive and drain.
+    // A successful upgrade transfers the socket; its lease must still be held.
+    if let Some(deadline) = deadline {
+        let _ = timeout_at(deadline, serve).await;
+    } else {
+        serve.await;
     }
     // HTTP completion alone does not end an upgraded WebSocket session's slot.
     let _ = released.recv().await;

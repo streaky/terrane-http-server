@@ -119,6 +119,42 @@ class ShutdownTests(unittest.TestCase):
                     process.wait(timeout=10)
                     process.stdout.close()
 
+    def test_connection_lifetime_releases_silent_partial_and_idle_slots(self):
+        with tempfile.TemporaryDirectory(prefix="http-lifetime-") as directory:
+            with subprocess.Popen([str(self.binary), "1", "300"], cwd=directory,
+                                  stdout=subprocess.PIPE, text=True) as process:
+                try:
+                    with selectors.DefaultSelector() as ready:
+                        ready.register(process.stdout, selectors.EVENT_READ)
+                        self.assertTrue(ready.select(10), "missing listener address")
+                    host, port = process.stdout.readline().strip().rsplit(":", 1)
+                    process.stdout.readline()
+                    address = (host, int(port))
+                    for prefix in (b"", b"GET /peer HTTP/1.1\r\nHost: "):
+                        with socket.create_connection(address, timeout=3) as stalled:
+                            stalled.sendall(prefix)
+                            self.assertEqual(stalled.recv(1), b"")
+                    idle = http.client.HTTPConnection(*address, timeout=3)
+                    try:
+                        idle.request("GET", "/peer")
+                        self.assertEqual(idle.getresponse().read(), b"127.0.0.1")
+                        self.assertEqual(idle.sock.recv(1), b"")
+                    finally:
+                        idle.close()
+                    probe = http.client.HTTPConnection(*address, timeout=3)
+                    try:
+                        probe.request("GET", "/slow")
+                        response = probe.getresponse()
+                        self.assertEqual(response.read(8), b"started\n")
+                        (Path(directory) / "shutdown").touch()
+                        self.assertEqual(process.wait(timeout=3), 0)
+                        self.assertIn("drained", process.stdout.read())
+                    finally:
+                        probe.close()
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+
     def test_unlimited_drains_streaming_body(self):
         self.drain(0)
 

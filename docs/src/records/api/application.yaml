@@ -58,11 +58,10 @@ documentation:
         Explicit capability profiles need `clocks` and `logging` for the source
         retry path; slot release does not require the `threads` capability.
 
-        Availability warning: neither path configures a header-read or idle timeout.
-        `maximum` silent or idle keep-alive clients can exhaust all limited slots indefinitely,
-        preventing other requests. Use a trusted deployment or proxy-enforced upstream
-        header/idle/lifetime limits. The connection cap alone is not slow-client protection.
-        No timeout configuration is exposed here.
+        By default, silent or idle keep-alive clients can occupy all limited
+        slots indefinitely. A cap alone is not slow-client protection. Use a
+        trusted deployment, proxy-enforced limits, or, for short-lived exchanges
+        on a graceful server, an explicit HTTP connection lifetime.
 
         Limited mode supports HTTP/1.1 WebSocket upgrades and cleartext HTTP/2 prior knowledge
         (h2c), but does not enable RFC 8441 extended CONNECT for WebSockets over HTTP/2.
@@ -98,6 +97,15 @@ documentation:
         listening sockets and stops accepting new connections. Active HTTP responses
         and upgraded WebSocket sessions are then drained before returning. A callback
         error retains its original identity and propagates only after that drain.
+
+        All three accept an optional final `connection-ms: uint32 = 0`. Zero
+        leaves the lifetime unlimited. A positive value bounds the entire HTTP
+        connection from acceptance, including initial headers, all keep-alive
+        requests, handler and response time, and any graceful drain. Activity
+        does not restart it. Expiry drops the HTTP connection, potentially
+        interrupting a response without an HTTP error status. It does not
+        close an upgraded WebSocket or release that session's slot early.
+        Use a separate body deadline when an HTTP timeout response matters.
 
         These methods preserve route composition, network policies, peer metadata,
         WebSocket support, and connection limits. The listener overloads use the
@@ -156,9 +164,9 @@ documentation:
             consuming function mount-openapi application; prefix string, schema string
             consuming async function serve none throws throwable;
             consuming async function serve-listener none throws throwable; bound tcp-listener
-            consuming async function serve-until none throws throwable; shutdown async function to none throws throwable
-            consuming async function serve-listener-until none throws throwable; bound tcp-listener, shutdown async function to none throws throwable
-            consuming async function serve-listeners-until none throws throwable; bounds list of tcp-listener, shutdown async function to none throws throwable
+            consuming async function serve-until none throws throwable; shutdown async function to none throws throwable, connection-ms uint32 = 0
+            consuming async function serve-listener-until none throws throwable; bound tcp-listener, shutdown async function to none throws throwable, connection-ms uint32 = 0
+            consuming async function serve-listeners-until none throws throwable; bounds list of tcp-listener, shutdown async function to none throws throwable, connection-ms uint32 = 0
       response: null
       diagnostic: null
       markdown: Method bodies and private implementation members are omitted from this declaration synopsis.

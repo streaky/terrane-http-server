@@ -192,12 +192,12 @@ public class application
 
     # Wait for shutdown, stop accepting, and drain active responses and upgrades.
     # The callback may begin application-specific cancellation before returning.
-    consuming async function serve-until none throws throwable; shutdown async function to none throws throwable
+    consuming async function serve-until none throws throwable; shutdown async function to none throws throwable, connection-ms uint32 = 0
         bound = await listen-tcp; this.address
-        await this.serve-listener-until; move bound, move shutdown
+        await this.serve-listener-until; move bound, move shutdown, connection-ms
         return none
 
-    consuming async function serve-listeners-until none throws throwable; bounds list of tcp-listener, shutdown async function to none throws throwable
+    consuming async function serve-listeners-until none throws throwable; bounds list of tcp-listener, shutdown async function to none throws throwable, connection-ms uint32 = 0
         if bounds.length == 0
             throw coercion-error
         maximum = this.maximum-connections
@@ -208,13 +208,13 @@ public class application
             listener = bound.into-native;
             native-listeners.append; move listener
         listeners (list of native-tcp-listener)|none = move native-listeners
-        await serve-gracefully; listeners, router, maximum, move shutdown
+        await serve-gracefully; listeners, router, maximum, move shutdown, connection-ms
         return none
 
-    consuming async function serve-listener-until none throws throwable; bound tcp-listener, shutdown async function to none throws throwable
+    consuming async function serve-listener-until none throws throwable; bound tcp-listener, shutdown async function to none throws throwable, connection-ms uint32 = 0
         bounds list of tcp-listener = list
         bounds.append; move bound
-        await this.serve-listeners-until; move bounds, move shutdown
+        await this.serve-listeners-until; move bounds, move shutdown, connection-ms
         return none
 
 public function create-application application;
@@ -242,11 +242,11 @@ private function apply-access-policy native-router; router native-router, direct
 
 # Transfer unique backing into the native accept/drain coordinator.
 # The coordinator retains pinned native connection futures while signalling drain.
-private async function serve-gracefully none throws throwable; listeners mutable ref ((list of native-tcp-listener)|none), router native-router, maximum uint32, shutdown async function to none throws throwable
+private async function serve-gracefully none throws throwable; listeners mutable ref ((list of native-tcp-listener)|none), router native-router, maximum uint32, shutdown async function to none throws throwable, connection-ms uint32
     failure throwable|none = rust
         crate::shutdown_serving::serve_listeners_until(
             listeners.take().expect("graceful listeners are owned exactly once").into_unique_vec(),
-            router, maximum, async move { shutdown().await },
+            router, maximum, async move { shutdown().await }, connection_ms,
         ).await.err()
     if failure != none
         throw failure

@@ -47,6 +47,9 @@ async function echo-session none throws throwable; session websocket-session
 async function main throws throwable;
     supplied = arguments;
     maximum uint32 = supplied[0].text.radix; 10
+    connection-ms uint32 = 0
+    if supplied.length > 1
+        connection-ms = supplied[1].text.radix; 10
     app = create-application;
     app = app.mount; '/', (instance test-controller;)
     app = app.with-connection-limit; maximum
@@ -60,7 +63,7 @@ async function main throws throwable;
     bounds.append; move listener
     bounds.append; move second
     try
-        await app.serve-listeners-until; move bounds, shutdown
+        await app.serve-listeners-until; move bounds, shutdown, connection-ms
     catch shutdown-error as failure
         print; 'caught-shutdown-error:' + failure.message
         return
