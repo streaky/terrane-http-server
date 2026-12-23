@@ -456,7 +456,8 @@ main
             ("    @[mount; '/child']\n    async function child-router child;\n        return instance child;\n\n"
              "class child uses api\n    @[get; '/']\n    async function index string;\n        return 'ok'\n",
              'HTTP mount requires a safe synchronous instance method without parameters or throws'),
-            ("    @[mount; '/child']\n    function child-router string;\n        return 'wrong'\n",
+            ("    @[mount; '/child']\n    function child-router child|none;\n        return none\n\n"
+             "class child uses api\n    @[get; '/']\n    async function index string;\n        return 'ok'\n",
              'HTTP mount must return a concrete router class'),
             ("    @[mount; '/files']\n    function downloads child;\n        return instance child;\n\n"
              "@[route-group; custom-controller = true]\nclass child\n    name string\n",
@@ -465,6 +466,14 @@ main
         for source, message in cases:
             with self.subTest(message=message):
                 self.reject(root, prefix + source + '\nfunction main int;\n    return 0\n', message)
+
+        # Without any class in the result, selection fails before the HTTP tool runs.
+        write_input(root / 'src/main.trn', prefix +
+                    "    @[mount; '/child']\n    function child-router string;\n        return 'wrong'\n"
+                    "\nfunction main int;\n    return 0\n")
+        result = self.compile(root, 'check', 'scalar mount result')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertRegex(result.stderr, r'error\[S2060\]:[^\n]*`/router-test::website::child-router` has no class in its result')
 
     def test_empty_mount_rejected_at_factory_even_with_other_routes(self):
         root = self.workspace()
