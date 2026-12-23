@@ -29,20 +29,20 @@ The [catalog controller](demo/src/api.trn) is the source for those routes and fo
 - **Mount only what you serve.** Combine controllers, HTML pages, and static directories. Pass an initialized controller when routes need application-owned state; publish the combined schema after mounting the groups you want. [Application routing](docs/src/records/guides/application-routing.yaml) · [YAML configuration](docs/src/records/guides/configuration.yaml)
 - **Keep a connection open.** A WebSocket handler receives a Terrane session. Broadcast through bounded subscriber queues and decide whether a full queue drops the incoming message or its oldest pending message. For HTTP uploads and streamed responses, use the raw message API. [WebSockets](docs/src/records/guides/websockets.yaml) · [HTTP messages](docs/src/records/api/http-messages.yaml)
 
-### Experimental: select a controller and its response model
+### Start from one application class
 
-The optional `streaky/http-server::http-graph` tool takes class roots instead of
-individual methods and fields. Select the controller and the top-level response
-model separately, including models referenced only by response-schema annotations.
-All annotated endpoints on a selected controller participate. HTTP follows nested
-wire models, but not handler return types. The compiler traverses controller state
-before HTTP filters it, so a large or incomplete state graph can still prevent
-generation. In that case, use the exact export to select only what the API needs.
+Enable the tool once in `package.toml`:
 
-Keep using `streaky/http-server::http` for handlers with parameters. Graph
-selection does not supply the parameter declarations where HTTP reads `@[path;]`,
-`@[query;]`, and `@[body;]`. The [comparison fixture](tests/integration/test_class_graph.py)
-exercises both exports against the same nested model.
+```toml
+[consumers.http]
+tool = "streaky/http-server::http"
+```
+
+Mark the root class `@[http-application;]` and pass its instance to the generated `build-application`. Put `@[get; '/items/{id}']` on a method and declare `id int, detailed bool = false` to bind a required path value and an optional query. A `@[mount; '/api']` method supplies another router once at startup. Its return type tells the compiler which endpoints to include. Unmounted classes stay out.
+
+The [demo site](demo/src/site.trn) mounts the catalogue, which in turn mounts orders with the same store. The [router tests](tests/integration/test_class_graph.py) exercise a router mounted twice, typed bodies, nested models and changes on a warm build.
+
+A nonempty `declarations` list still selects only the named declarations. Use that mode for partial or manual mounting. To migrate from the experimental `http-graph` export, switch to `http`, remove the class inventory and mark an application root. See the [annotation guide](docs/src/records/guides/annotations.yaml).
 
 ## Deploy behind a proxy
 

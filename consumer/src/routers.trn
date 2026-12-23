@@ -1,0 +1,316 @@
+namespace http-server-consumer
+
+from /core/build/consumer import get, at, text, scalar, truth, annotation-payload, consumer-error
+from /core/collections import list, map, range
+from /core/documents import document-value, make-document-none
+from /http-server-consumer/documents import source-quote
+from /http-server-consumer/models import model-index
+from /http-server-consumer/formats import response-policy, read-response-policy, format-list-source
+
+constant annotation-namespace string = '/streaky/http-server/annotations'
+
+# A handler is bound once to a router type. Mounts of that type have distinct
+# state, paths and operation IDs, but can share the generated controller.
+class handler-contract
+    declaration document-value
+    metadata document-value = make-document-none;
+    methods string
+
+    function construct; declaration document-value
+        this.declaration = move declaration
+
+class router-factory
+    declaration document-value
+    name string
+    prefix string
+    target string
+
+    function construct; declaration document-value, name string, prefix string, target string
+        this.declaration = move declaration
+        this.name = move name
+        this.prefix = move prefix
+        this.target = move target
+
+class router-definition
+    declaration document-value = make-document-none;
+    options document-value = make-document-none;
+    handlers list of handler-contract
+    factories list of router-factory
+
+    function needs-instance bool;
+        return this.handlers.length > 0 or this.factories.length > 0
+
+class mounted-group
+    owner string
+    identity string
+    prefix string = '/'
+    parent int = -1
+    factory string = ''
+    manual bool = false
+    custom-controller bool = false
+    documented bool = true
+    policy response-policy = instance response-policy;
+    controller-name string
+    mount-name string
+    static-source string
+
+class http-plan
+    declarations document-value
+    models model-index = instance model-index;
+    parameters map of string, int
+    routers map of string, router-definition
+    groups list of mounted-group
+    root string = ''
+    openapi string = '/'
+    # Empty unless a reachable handler makes the application publish a document.
+    document-path string = ''
+
+    function construct; declarations document-value
+        this.declarations = move declarations
+
+    function parameter document-value throws consumer-error; identity string, name string, parent document-value
+        wanted = identity + '::' + name
+        index = this.parameters.get.checked; wanted
+        if index != none
+            return at; this.declarations, index
+        fail; parent, ('handler parameter ' + (source-quote; wanted) + ' must have exactly one selected declaration record')
+        return make-document-none;
+
+function route-prefix string throws consumer-error; prefix string, declaration document-value, owner string
+    route-shape; prefix, declaration
+    if prefix != '/' and (prefix.contains.end; '/')
+        fail; declaration, ('HTTP ' + owner + ' prefix must not have a trailing slash')
+    if prefix.contains; '{'
+        fail; declaration, ('HTTP ' + owner + ' prefixes cannot bind path parameters')
+    return prefix
+
+function compose-path string; parent string, path string
+    if parent == '/'
+        return path
+    if path == '/'
+        return parent
+    return parent + path
+
+private function handler-for handler-contract throws consumer-error; declaration document-value
+    handler = instance handler-contract; declaration
+    annotations = get; declaration, 'annotations'
+    for index in (range; 0, (annotations.length;))
+        annotation-id = text; (get; (at; annotations, index), 'identity')
+        if not (annotation-id.contains.start; '/streaky/http-server/annotations::')
+            continue
+        name = annotation-id.trim.start; '/streaky/http-server/annotations::'
+        if name != 'endpoint' and name != 'get' and name != 'post' and name != 'put' and name != 'patch' and name != 'delete' and name != 'head' and name != 'options'
+            continue
+        if handler.methods != ''
+            fail; declaration, 'HTTP handler requires exactly one endpoint annotation'
+        handler.metadata = annotation-payload; declaration, name, annotation-namespace
+        if name == 'endpoint'
+            handler.methods = metadata-string; handler.metadata, 'method', declaration
+            if handler.methods == ''
+                method-key; '', declaration
+        else
+            handler.methods = name.upper;
+    return handler
+
+private function factory-for router-factory throws consumer-error; declaration document-value, metadata document-value, name string
+    signature = get; declaration, 'signature'
+    parameters = get; signature, 'parameters'
+    mode = text; (get; (get; declaration, 'contracts'), 'invocation_mode')
+    if (truth; (get; signature, 'async')) or (truth; (get; signature, 'static')) or (truth; (get; signature, 'unsafe')) or (truth; (get; signature, 'throws')) or (parameters.length;) != 0 or mode != 'Shared' or (text; (get; declaration, 'visibility')) != 'public'
+        fail; declaration, 'HTTP mount requires a safe synchronous instance method without parameters or throws'
+    result = get; signature, 'result_shape'
+    if (text; (get; result, 'kind')) != 'class'
+        fail; declaration, 'HTTP mount must return a concrete router class'
+    prefix = route-prefix; (metadata-string; metadata, 'prefix', declaration), declaration, 'mount'
+    return instance router-factory; declaration, name, prefix, (text; (get; result, 'identity'))
+
+private function describe-group mounted-group throws consumer-error; router ref router-definition, parent mounted-group|none, factory router-factory|none, rooted bool
+    group = instance mounted-group;
+    declaration = router.declaration
+    options = router.options
+    group.owner = text; (get; declaration, 'identity')
+    group.identity = group.owner
+    if options.kind != 'none'
+        group.prefix = route-prefix; (metadata-string; options, 'prefix', declaration), declaration, 'route-group'
+        group.manual = truth; (scalar; (get; options, 'manual'))
+        group.documented = truth; (scalar; (get; options, 'document'))
+        group.custom-controller = truth; (scalar; (get; options, 'custom-controller'))
+        if group.custom-controller
+            if not rooted
+                fail; declaration, 'custom-controller requires application-root selection'
+            if router.handlers.length == 0
+                fail; declaration, 'custom-controller requires at least one annotated endpoint'
+        if rooted and (group.manual or group.prefix != '/')
+            fail; declaration, 'application routers take their prefix and instance from mount, not route-group prefix or manual'
+    group.policy = read-response-policy; options, declaration
+    if factory != none
+        group.factory = factory.name
+        if parent != none
+            group.prefix = compose-path; parent.prefix, factory.prefix
+            group.identity = parent.identity + '::' + factory.name
+            if not group.policy.negotiated
+                if options.kind == 'none' or (metadata-string; options, 'default-response-format', declaration) == ''
+                    group.policy = parent.policy
+    if router.handlers.length > 0 and not group.custom-controller
+        validate-api-source; declaration
+    group.static-source = static-directory-source; declaration, group.prefix
+    if factory != none
+        if not (router.needs-instance;) and group.static-source == ''
+            fail; factory.declaration, ('HTTP mount target ' + group.owner + ' has no annotated endpoints, mounts or static directories')
+    key = group.owner + ':' + (format-list-source; group.policy) + ':' + group.policy.default-format
+    if group.policy.negotiated
+        key = key + ':negotiated'
+    group.controller-name = 'annotated-group-' + (source-digest; key)
+    return group
+
+# Keep the parent link on each occurrence. A back edge is a cycle; reaching
+# the same type from a different branch is useful and perfectly valid.
+private function mount-tree; plan mutable ref http-plan
+    routers = ref plan.routers
+    first = describe-group; routers[plan.root], none, none, true
+    plan.groups.append; move first
+    cursor int = 0
+    while cursor < plan.groups.length
+        parent = plan.groups[cursor]
+        definition = ref routers[parent.owner]
+        if plan.document-path == '' and parent.documented and definition.handlers.length > 0
+            plan.document-path = compose-path; plan.openapi, '/openapi.json'
+        for factory in definition.factories
+            ancestor = cursor
+            while ancestor >= 0
+                if plan.groups[ancestor].owner == factory.target
+                    fail; factory.declaration, ('HTTP mount cycle: ' + parent.identity + '::' + factory.name + ' returns ' + factory.target)
+                ancestor = plan.groups[ancestor].parent
+            if (routers.get.checked; factory.target) == none
+                fail; factory.declaration, 'HTTP mount must return a concrete router class'
+            child = describe-group; routers[factory.target], parent, factory, true
+            child.parent = cursor
+            plan.groups.append; move child
+        cursor = cursor + 1
+
+private function exact-groups; plan mutable ref http-plan, owners list of string
+    names map of string, bool = map;
+    routers = ref plan.routers
+    for owner in owners
+        router = ref routers[owner]
+        group = describe-group; router, none, none, false
+        group.mount-name = 'register-annotated-group' + plan.groups.length
+        if group.manual
+            parts = owner.split; '::'
+            group.mount-name = 'mount-' + parts[1]
+            if group.mount-name == 'mount-annotated'
+                fail; router.declaration, 'manual HTTP route-group mount name conflicts with mount-annotated'
+            if (names.get.checked; group.mount-name) != none
+                fail; router.declaration, 'duplicate manual HTTP route-group mount name'
+            names.set; group.mount-name, true
+        plan.groups.append; move group
+
+function read-http-plan http-plan throws consumer-error; request document-value
+    records = get; request, 'declarations'
+    roots = get; request, 'roots'
+    rooted = roots.kind == 'list'
+    plan = instance http-plan; records
+    controllers map of string, bool = map;
+    if rooted
+        plan.root = text; (at; roots, 0)
+        controllers.set; plan.root, true
+    classes list of document-value = list;
+    for index in (range; 0, (records.length;))
+        record = at; records, index
+        kind = text; (get; record, 'kind')
+        identity = text; (get; record, 'identity')
+        if kind == 'class'
+            classes.append; record
+        else if kind == 'field'
+            plan.models.add-field; move record
+        else if kind == 'parameter'
+            if (plan.parameters.get.checked; identity) != none
+                fail; record, ('duplicate HTTP parameter declaration ' + identity)
+            plan.parameters.set; identity, index
+        else if kind == 'callable'
+            handler = handler-for; record
+            mount = annotation-payload; record, 'mount', annotation-namespace
+            if handler.methods == '' and mount.kind == 'none'
+                continue
+            parts = identity.split; '::'
+            if parts.length != 3
+                fail; record, 'HTTP endpoint must be an instance method of a selected route-group class'
+            owner = parts[0] + '::' + parts[1]
+            if (plan.routers.get.checked; owner) == none
+                plan.routers.set; owner, (instance router-definition;)
+            router = mutable ref plan.routers[owner]
+            if mount.kind != 'none'
+                if not rooted
+                    fail; record, 'HTTP mount requires application-root selection'
+                if handler.methods != ''
+                    fail; record, 'an HTTP mount cannot also be an endpoint'
+                factory = factory-for; record, mount, parts[2]
+                controllers.set; factory.target, true
+                router.factories.append; move factory
+            else
+                router.handlers.append; move handler
+    owners list of string = list;
+    for cls in classes
+        identity = text; (get; cls, 'identity')
+        options = annotation-payload; cls, 'route-group', annotation-namespace
+        selected = (controllers.get.checked; identity) != none
+        if not rooted
+            selected = options.kind != 'none'
+        if not selected
+            if (plan.routers.get.checked; identity) != none
+                fail; cls, 'HTTP endpoint method requires route-group metadata on its selected class'
+            plan.models.add-class; identity, cls
+            continue
+        if identity == plan.root
+            application = annotation-payload; cls, 'http-application', annotation-namespace
+            plan.openapi = route-prefix; (metadata-string; application, 'openapi', cls), cls, 'OpenAPI'
+        if (plan.routers.get.checked; identity) == none
+            plan.routers.set; identity, (instance router-definition;)
+        definition = mutable ref plan.routers[identity]
+        definition.declaration = cls
+        definition.options = options
+        owners.append; identity
+    routers = ref plan.routers
+    for owner in (routers.keys;)
+        selected-router = ref routers[owner]
+        if (get; selected-router.declaration, 'kind').kind == 'none'
+            fail; selected-router.handlers[0].declaration, 'HTTP endpoint method requires its selected class declaration'
+    if rooted
+        mount-tree; plan
+    else
+        exact-groups; plan, move owners
+    return plan
+
+function build-application-source string throws consumer-error; plan ref http-plan
+    groups = ref plan.groups
+    routers = ref plan.routers
+    root = plan.root.split; '::'
+    signature = 'from ' + root[0] + ' import ' + root[1] + " as application-root\nfrom /streaky/http-server import application, create-application\n\npublic function build-application application; source0 application-root"
+    code = "\n    app = create-application;\n"
+    # Construct children before transferring any parent to its controller.
+    for index in (range; 1, groups.length)
+        group = ref groups[index]
+        router = ref routers[group.owner]
+        # Static-only leaves still run their factory, but need no controller state.
+        binding = ''
+        if router.needs-instance;
+            binding = 'source' + index + ' = '
+        code = code + '    ' + binding + 'source' + group.parent + '.' + group.factory + ";\n"
+    for index in (range; 0, groups.length)
+        group = ref groups[index]
+        router = ref routers[group.owner]
+        if router.handlers.length > 0
+            prefix = source-quote; group.prefix
+            adapter = ', move source' + index
+            if not group.custom-controller
+                adapter = ', (instance ' + group.controller-name + '; move source' + index + ')'
+            if group.documented
+                code = code + '    app = app.mount-documented; ' + prefix + adapter + ', ' + (source-quote; group.identity) + "\n"
+            else
+                code = code + '    app = app.mount; ' + prefix + adapter + "\n"
+        code = code + group.static-source
+    if plan.document-path != ''
+        signature = signature + ', schema string|none = none'
+        mount = 'app = app.mount-openapi; ' + (source-quote; plan.openapi)
+        code = code + "    if schema != none\n        " + mount + ", move schema\n    else\n        " + mount + ", (openapi-json;)\n"
+    return signature + code + "    return app\n"

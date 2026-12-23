@@ -30,14 +30,6 @@ def main(executable, action, target, *args):
             [item for batch in batches for item in json.loads(batch)]
             if len(batches) == int(case_count) else []
         )
-    elif action == "namespace":
-        # Multiple successful generators can share one native fixture as long
-        # as their output namespaces are distinct. Leave all bodies untouched.
-        for unit in response["generated_sources"]:
-            declaration, separator, body = unit["source"].partition("\n")
-            if declaration != "namespace generated/http-server" or not separator:
-                raise ValueError(f"Unexpected HTTP consumer namespace: {declaration}")
-            unit["source"] = f"namespace {target}\n" + body
     else:
         raise ValueError(f"Unknown fixture action: {action}")
     json.dump(response, sys.stdout)

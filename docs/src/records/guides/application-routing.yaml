@@ -25,26 +25,23 @@ documentation:
   blocks:
     - type: markdown
       markdown: |-
-        An application starts with `create-application`. Application composition
-        mounts selected annotated API classes through the package consumer integration;
-        `static-directory` and `with-address` consume an application and return its
-        successor, so retain each result. HTTP endpoint methods on the selected
-        `@route-group` classes declare `uses api`. Generated adapters register handlers
-        through internal routing transport; applications do not author routes directly.
-        WebSocket routing is separate and its public authoring interface is currently
-        outside the documented HTTP API.
+        Start with the generated `build-application` and a configured application
+        root, or use `create-application` for explicit composition. Both return an
+        `application`. Methods such as `static-directory` and `with-address`
+        consume it and return its successor, so retain each result. Use
+        [[http-server.guide.annotations]] for ordinary endpoints and
+        [[http-server.api.controller]] for a custom transport.
   sections:
     - id: composing-api-classes
       title: "Composing API classes"
       blocks:
         - type: markdown
           markdown: |-
-            A route-group class packages annotated HTTP endpoints, not a globally shared
-            router. The consumer composes selected API class instances through the
-            application mount integration and their declared prefixes. A non-root prefix
-            nests endpoint paths beneath that prefix. This allows API classes and static
-            directories to coexist. Choose distinct mount paths: configuration rejects
-            duplicate paths rather than promising precedence.
+            An application root can serve requests itself or mount other routers.
+            The consumer follows each annotated mount's return type and generates
+            registration for the handlers it finds. A non-root prefix nests local
+            paths beneath that prefix. Multiple routers may share a prefix, but
+            their method and path pairs must be distinct.
 
             The following is a structural sketch, not a complete executable project; it
             emphasizes retaining the consuming application builder results.
@@ -58,36 +55,82 @@ documentation:
           source: |-
             namespace routing-example
 
-            from /streaky/http-server import api, create-application
-            from /streaky/http-server/annotations import route-group, endpoint
-            from /generated/http-server import mount-site-api
+            from /streaky/http-server import api
+            from /streaky/http-server/annotations import http-application, mount, endpoint
+            from /generated/http-server import build-application
             from /core/errors import throwable
 
-            @[route-group; prefix = '/site', manual = true]
+            @[http-application;]
+            class website
+                @[mount; '/site']
+                function pages site-api;
+                    return instance site-api;
+
             class site-api uses api
                 @[endpoint; method = 'GET|HEAD', path = '/']
                 async function home string;
                     return 'Hello from this API.'
 
             async function main none throws throwable;
-                app = create-application;
-                app = mount-site-api; move app, (instance site-api;)
+                app = build-application; (instance website;)
                 app = app.static-directory; '/assets', 'public'
                 await app.serve;
                 return none
           response: null
           diagnostic: null
           markdown: null
+    - id: choosing-handler-methods
+      title: "Choosing between single-method and multi-method handlers"
+      blocks:
+        - type: markdown
+          markdown: |-
+            Use a shorthand such as `get` or `post` for one HTTP method. When
+            several methods share a path, inputs and behaviour, use one `endpoint`
+            annotation with uppercase methods separated by `|`. Don't stack
+            shorthand annotations on the same handler.
+
+            `GET|HEAD` is a natural pair: the `home` handler above supplies the
+            same representation metadata for both, but HEAD sends no body.
+            `GET|POST` can also make sense when two clients use different methods
+            for the same read-only lookup. Here both clients send `quantity` in
+            the query string, even on POST.
+        - type: example
+          id: shared-stock-lookup
+          title: "One method for the stock count, two for the availability check"
+          language: terrane
+          mode: illustrative
+          target: null
+          timeout-ms: null
+          source: |-
+            from /streaky/http-server import api
+            from /streaky/http-server/annotations import get, endpoint
+
+            class inventory uses api
+                stock int = 12
+
+                @[get; '/stock']
+                async function count int;
+                    return this.stock
+
+                @[endpoint; method = 'GET|POST', path = '/available']
+                async function available bool; quantity int
+                    return quantity > 0 and quantity <= this.stock
+          response: null
+          diagnostic: null
+          markdown: |-
+            If POST instead reserves stock, accepts a JSON body or requires
+            different permissions, give it a separate handler. The two handlers
+            can still share a helper for the availability check.
+
+            OpenAPI lists each method as a separate operation. Leave `operation-id`
+            unset on a multi-method handler so each operation gets its own ID.
     - id: handlers-and-boundaries
       title: "Class-bound handlers and request isolation"
       blocks:
         - type: markdown
           markdown: |-
-            HTTP endpoints are instance methods on a selected `@route-group` class that
-            declares `uses api`. Add `endpoint` metadata to each method; `method` accepts
-            canonical uppercase methods such as `GET`, `HEAD`, or `GET|HEAD`. The latter
-            registers both operations, with method-specific OpenAPI operations. A HEAD
-            response suppresses the body while retaining representation metadata.
+            For generated dispatch, declare `uses api` on the router and annotate
+            its instance methods.
 
             The public `api` trait supplies optional `this.request` and `this.response`
             fields. Narrow each from `none` before using it. A generated adapter copies the

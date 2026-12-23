@@ -49,12 +49,6 @@ function request-format-list-source string throws consumer-error; policy request
         result = result + (source-quote; policy.formats[index])
     return result + ')'
 
-function selected-response-policy response-policy throws consumer-error; policies map of string, response-policy, owner string, declaration document-value
-    selected = policies.get.checked; owner
-    if selected != none
-        return selected
-    throw (instance consumer-error; declaration, 'HTTP route-group response policy was not selected')
-
 function read-response-policy response-policy throws consumer-error; metadata document-value, declaration document-value
     policy = instance response-policy;
     if metadata.kind != 'none'

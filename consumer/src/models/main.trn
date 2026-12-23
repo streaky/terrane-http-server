@@ -66,131 +66,67 @@ function model-alias string; identity string
     catch replace-error
         throw (instance consumer-error; (make-document-none;), 'HTTP model identity escape table has unequal search/replacement counts')
 
-# Only model roots describe wire data. A controller's request context and
-# private service objects can also be reachable, but are not OpenAPI models.
-function http-declarations document-value throws consumer-error; request document-value
-    records = get; request, 'declarations'
-    roots = get; request, 'roots'
-    if roots.kind != 'list'
-        return records
-    classes map of string, int = map;
-    for index in (range; 0, (records.length;))
-        record = at; records, index
-        if (text; (get; record, 'kind')) == 'class'
-            classes.set; (text; (get; record, 'identity')), index
-    kept map of string, bool = map;
-    groups map of string, bool = map;
-    models list of string = list;
-    for index in (range; 0, (roots.length;))
-        identity = text; (at; roots, index)
-        kept.set; identity, true
-        record = at; records, classes[identity]
-        if route-group-class; record
-            groups.set; identity, true
-        else
-            models.append; identity
-    next-model int = 0
-    while next-model < models.length
-        fields = get; (at; records, classes[models[next-model]]), 'fields'
-        next-model = next-model + 1
-        for index in (range; 0, (fields.length;))
-            field = at; fields, index
-            if (text; (get; field, 'visibility')) != 'public' or (truth; (get; field, 'static'))
-                continue
-            shape = get; field, 'type_shape'
-            kind = text; (get; shape, 'kind')
-            while kind == 'optional' or kind == 'list' or kind == 'map'
-                if kind == 'map'
-                    shape = get; shape, 'value'
-                else
-                    shape = get; shape, 'element'
-                kind = text; (get; shape, 'kind')
-            if kind == 'class'
-                target = text; (get; shape, 'identity')
-                if (classes.get.checked; target) != none and (kept.get.checked; target) == none
-                    kept.set; target, true
-                    models.append; target
-    selected list of document-value = list;
-    for index in (range; 0, (records.length;))
-        record = at; records, index
-        identity = text; (get; record, 'identity')
-        kind = text; (get; record, 'kind')
-        if kind == 'class' and (kept.get.checked; identity) == none
-            continue
-        if kind == 'callable'
-            parts = identity.split; '::'
-            if parts.length != 3 or (groups.get.checked; (parts[0] + '::' + parts[1])) == none
-                continue
-            endpoint = annotation-payload; record, 'endpoint', '/streaky/http-server/annotations'
-            if endpoint.kind != 'none'
-                parameters = get; (get; record, 'signature'), 'parameters'
-                if (parameters.length;) > 0
-                    model-error; record, ('http-graph cannot read parameter annotations on ' + identity + '; use streaky/http-server::http and select the parameter declarations')
-        selected.append; record
-    return list-value; selected, request
+# Effective fields may be inherited. Match their defining spans, not the name
+# of the model through which the field was reached.
+private function field-key string; span document-value
+    return (text; (get; span, 'file')) + ':' + (text; (get; span, 'start')) + ':' + (text; (get; span, 'end'))
 
-function model-class-matches bool; record document-value, kind string, qualified bool
-    if (text; (get; record, 'kind')) != 'class'
-        return false
-    identity = text; (get; record, 'identity')
-    return (identity == kind or (not qualified and (short-name; identity) == kind)) and not (route-group-class; record)
+class model-index
+    classes list of document-value
+    names map of string, int
+    ambiguous map of string, bool
+    fields map of string, document-value
 
-function find-model-class document-value throws consumer-error; kind string, declarations document-value, origin document-value, usage string
-    qualified = kind.contains; '::'
-    found = make-document-none;
-    for index in (range; 0, (declarations.length;))
-        record = at; declarations, index
-        if model-class-matches; record, kind, qualified
-            if found.kind != 'none'
-                if qualified
-                    model-error; record, ('duplicate selected model class: ' + kind)
-                if origin.kind != 'none'
-                    model-error; origin, ('ambiguous short model name in ' + usage + ': ' + kind)
-                model-error; record, ('ambiguous short model name: ' + kind)
-            found = record
-    return found
+    mutable function add-field; record document-value
+        key = field-key; (get; record, 'span')
+        this.fields.set; key, move record
 
-function class-record document-value throws consumer-error; kind string, declarations document-value
+    mutable function add-class throws consumer-error; identity string, record document-value
+        if (this.names.get.checked; identity) != none
+            model-error; record, ('duplicate selected model class: ' + identity)
+        name = short-name; identity
+        if (this.names.get.checked; name) != none
+            this.ambiguous.set; name, true
+        this.names.set; identity, this.classes.length
+        this.names.set; name, this.classes.length
+        this.classes.append; move record
+
+function find-model-class document-value throws consumer-error; kind string, declarations ref model-index, origin document-value, usage string
+    position = declarations.names.get.checked; kind
+    if position != none
+        if (declarations.ambiguous.get.checked; kind) != none
+            if origin.kind != 'none'
+                model-error; origin, ('ambiguous short model name in ' + usage + ': ' + kind)
+            model-error; declarations.classes[position], ('ambiguous short model name: ' + kind)
+        return declarations.classes[position]
+    return make-document-none;
+
+function class-record document-value throws consumer-error; kind string, declarations ref model-index
     found = find-model-class; kind, declarations, (make-document-none;), ''
     if found.kind == 'none'
         model-error; found, ('no selected model class for ' + kind)
     return found
 
-function is-model bool; kind string, declarations document-value
-    qualified = kind.contains; '::'
-    for index in (range; 0, (declarations.length;))
-        if model-class-matches; (at; declarations, index), kind, qualified
-            return true
-    return false
-
-function route-group-class bool; declaration document-value
-    metadata = annotation-payload; declaration, 'route-group', '/streaky/http-server/annotations'
-    return metadata.kind != 'none'
+function is-model bool; kind string, declarations ref model-index
+    return (declarations.names.get.checked; kind) != none
 
 function response-model-class bool; declaration document-value
     metadata = annotation-payload; declaration, 'response-model', '/streaky/http-server/annotations'
     return metadata.kind != 'none'
 
-function codec-model-identity string throws consumer-error; kind string, declarations document-value, handler document-value, usage string
+function codec-model-identity string throws consumer-error; kind string, declarations ref model-index, handler document-value, usage string
     cls = find-model-class; kind, declarations, handler, usage
     if cls.kind == 'none' or (response-model-class; cls)
         return ''
     return text; (get; cls, 'identity')
 
-# Class field summaries carry type/default contracts, not declaration documentation.
-# Resolve their canonical origin, as the codec consumer does, without requiring
-# callers to select field metadata when they do not need field descriptions.
-function field-declaration document-value; field document-value, declarations document-value
-    origin = get; field, 'origin'
-    for index in (range; 0, (declarations.length;))
-        record = at; declarations, index
-        span = get; record, 'span'
-        if (text; (get; record, 'kind')) == 'field' and (text; (get; span, 'file')) == (text; (get; origin, 'file')) and (text; (get; span, 'start')) == (text; (get; origin, 'start')) and (text; (get; span, 'end')) == (text; (get; origin, 'end'))
-            return record
+function field-declaration document-value; field document-value, declarations ref model-index
+    record = declarations.fields.get.checked; (field-key; (get; field, 'origin'))
+    if record != none
+        return record
     return make-document-none;
 
-function model-schema document-value throws consumer-error; kind string, declarations document-value
-    cls = class-record; kind, declarations
+function model-schema document-value throws consumer-error; cls document-value, declarations ref model-index
     fields = get; cls, 'fields'
     response-only = response-model-class; cls
     entries = instance document-map-entries;
@@ -213,7 +149,7 @@ function model-schema document-value throws consumer-error; kind string, declara
         entries.append; 'required', (list-value; required-values, (make-document-none;))
     return documented-schema; (object-value; entries, cls), cls
 
-function schema-field document-value throws consumer-error; field document-value, declarations document-value
+function schema-field document-value throws consumer-error; field document-value, declarations ref model-index
     optional = truth; (get; field, 'optional')
     schema = model-field-schema; (type-name; field), declarations, field
     if optional
@@ -228,7 +164,7 @@ function schema-field document-value throws consumer-error; field document-value
 function integer-kind bool; kind string
     return kind == 'int' or kind == 'int8' or kind == 'int16' or kind == 'int32' or kind == 'int64' or kind == 'int128' or kind == 'uint8' or kind == 'uint16' or kind == 'uint32' or kind == 'uint64' or kind == 'uint128'
 
-function model-field-schema document-value throws consumer-error; kind string, declarations document-value, field document-value
+function model-field-schema document-value throws consumer-error; kind string, declarations ref model-index, field document-value
     if kind == 'string'
         return type-schema; 'string'
     if integer-kind; kind
@@ -258,49 +194,49 @@ function model-field-schema document-value throws consumer-error; kind string, d
     model-error; field, ('unsupported model field type: ' + kind)
     return (make-document-none;)
 
-function model-reference document-value throws consumer-error; kind string, declarations document-value
+function model-reference document-value throws consumer-error; kind string, declarations ref model-index
     cls = class-record; kind, declarations
     identity = text; (get; cls, 'identity')
     entries = instance document-map-entries;
     entries.append; '$ref', (make-document-string; ('#/components/schemas/' + (model-alias; identity)))
     return (object-value; entries, cls)
 
-function model-schemas document-value throws consumer-error; declarations document-value
+function model-schemas document-value throws consumer-error; declarations ref model-index
     schemas = instance document-map-entries;
-    for index in (range; 0, (declarations.length;))
-        cls = at; declarations, index
-        if (text; (get; cls, 'kind')) == 'class' and not (route-group-class; cls)
-            identity = text; (get; cls, 'identity')
-            schemas.append; (model-alias; identity), (model-schema; identity, declarations)
-    return (object-value; schemas, declarations)
+    for cls in declarations.classes
+        identity = text; (get; cls, 'identity')
+        schemas.append; (model-alias; identity), (model-schema; cls, declarations)
+    return object-value; schemas, (make-document-none;)
 
-function model-codecs string throws consumer-error; engine ref template-engine, declarations document-value
+function model-codec-source string throws consumer-error; engine ref template-engine, cls document-value, declarations ref model-index
     generated = "from /core/collections import list\nfrom /core/documents import document-value, document-map-entries, make-document-none, make-document-string, make-document-bool, make-document-integer, make-document-decimal, make-document-list, make-document-map\nfrom /core/errors import coercion-error, throwable\n"
-    for index in (range; 0, (declarations.length;))
-        cls = at; declarations, index
-        if (text; (get; cls, 'kind')) == 'class' and not (route-group-class; cls) and not (response-model-class; cls)
-            identity = text; (get; cls, 'identity')
-            pieces = identity.split; '::'
-            class-name = short-name; identity
-            class-alias = model-alias; identity
-            generated = generated + 'from ' + pieces[0] + ' import ' + class-name + ' as ' + class-alias + "\n"
-    generated = generated + "\n"
-    generated = generated + (floating-codecs; declarations)
-    for index in (range; 0, (declarations.length;))
-        cls = at; declarations, index
-        if (text; (get; cls, 'kind')) == 'class' and not (route-group-class; cls) and not (response-model-class; cls)
-            identity = text; (get; cls, 'identity')
-            generated = generated + (codec-for; engine, identity, declarations)
-    return generated
+    identity = text; (get; cls, 'identity')
+    imports map of string, bool = map;
+    imports.set; identity, true
+    fields = get; cls, 'fields'
+    # Only list decoders name a second model type. References to its codec
+    # functions resolve in the common generated namespace.
+    for index in (range; 0, (fields.length;))
+        field = at; fields, index
+        if (text; (get; field, 'visibility')) != 'public' or (truth; (get; field, 'static'))
+            continue
+        kind = type-name; field
+        if kind.contains.start; 'list of '
+            item = collection-item-kind; kind, 'list of '
+            if is-model; item, declarations
+                imports.set; (text; (get; (class-record; item, declarations), 'identity')), true
+    for name in (imports.keys;)
+        pieces = name.split; '::'
+        generated = generated + 'from ' + pieces[0] + ' import ' + pieces[1] + ' as ' + (model-alias; name) + "\n"
+    return generated + "\n" + (codec-for; engine, cls, declarations)
 
 # Decimal document text needs the standard finite binary-float parser, not numeric coercion.
-function floating-codecs string throws consumer-error; declarations document-value
+function floating-codecs string throws consumer-error; engine ref template-engine, declarations ref model-index
     generated string = ''
     for precision in (list; '32', '64')
         needed bool = false
-        for index in (range; 0, (declarations.length;))
-            cls = at; declarations, index
-            if (text; (get; cls, 'kind')) == 'class' and not (route-group-class; cls) and not (response-model-class; cls)
+        for cls in declarations.classes
+            if not (response-model-class; cls)
                 fields = get; cls, 'fields'
                 for field-index in (range; 0, (fields.length;))
                     field = at; fields, field-index
@@ -312,21 +248,21 @@ function floating-codecs string throws consumer-error; declarations document-val
                         needed = true
         if needed
             if generated == ''
-                generated = "from /core/documents/json import parse-json, default-json-options\n\n"
-            generated = generated + 'class parsed-model-float' + precision + "\n    value float" + precision + " = 0.0\n    failed bool = true\n\nfunction parse-model-float" + precision + ' float' + precision + " throws coercion-error; text string\n    parsed parsed-model-float" + precision + " = rust\n        match text.parse::<f" + precision + ">() {{\n            Ok(value) if value.is_finite() => ParsedModelFloat" + precision + " {{ value, failed: false }},\n            _ => ParsedModelFloat" + precision + " {{ value: 0.0, failed: true }},\n        }}\n    if parsed.failed\n        throw coercion-error\n    return parsed.value\n\n"
-            generated = generated + 'function encode-model-float' + precision + ' document-value; value float' + precision + "\n    return (parse-json; ('' + value), (default-json-options;)).value\n\n"
+                generated = "from /core/documents import document-value\nfrom /core/documents/json import parse-json, default-json-options\nfrom /core/errors import coercion-error\n\n"
+            values map of string, template-value = map;
+            values.set; 'precision', (text-value; precision)
+            generated = generated + (render-code; engine, 'models/float-codec.trn.tpl', move values)
     return generated
 
-function model-encoder string throws consumer-error; kind string, declarations document-value
+function model-encoder string throws consumer-error; kind string, declarations ref model-index
     cls = class-record; kind, declarations
     return (model-alias; (text; (get; cls, 'identity'))) + '-to-document'
 
-function model-decoder string throws consumer-error; kind string, declarations document-value
+function model-decoder string throws consumer-error; kind string, declarations ref model-index
     cls = class-record; kind, declarations
     return (model-alias; (text; (get; cls, 'identity'))) + '-from-document'
 
-function codec-for string throws consumer-error; engine ref template-engine, kind string, declarations document-value
-    cls = class-record; kind, declarations
+function codec-for string throws consumer-error; engine ref template-engine, cls document-value, declarations ref model-index
     contracts = get; cls, 'contracts'
     constructor = get; contracts, 'constructor'
     base-class = get; contracts, 'base'
@@ -347,7 +283,7 @@ function codec-for string throws consumer-error; engine ref template-engine, kin
             source = source + (decode-field; engine, field, ix, declarations)
     return source + "    return value\n\n"
 
-function encode-field-fragments string throws consumer-error; engine ref template-engine, fields document-value, declarations document-value
+function encode-field-fragments string throws consumer-error; engine ref template-engine, fields document-value, declarations ref model-index
     source = ''
     for ix in (range; 0, (fields.length;))
         field = at; fields, ix
@@ -366,7 +302,8 @@ function unknown-field-condition string throws consumer-error; fields document-v
                 condition = condition + ' and '
             condition = condition + 'key != ' + (source-quote; (text; (get; field, 'external_name')))
     return condition
-function decode-field string throws consumer-error; engine ref template-engine, field document-value, index int, declarations document-value
+
+function decode-field string throws consumer-error; engine ref template-engine, field document-value, index int, declarations ref model-index
     member = text; (get; field, 'name')
     wire = text; (get; field, 'external_name')
     base = type-name; field
@@ -383,7 +320,7 @@ function decode-field string throws consumer-error; engine ref template-engine, 
     values.set; 'assignment', (text-value; (decode-assignment; engine, base, member, index, declarations, field, indent))
     return render-code; engine, 'models/decode-field.trn.tpl', values
 
-function decode-assignment string throws consumer-error; engine ref template-engine, kind string, member string, index int, declarations document-value, field document-value, indent string
+function decode-assignment string throws consumer-error; engine ref template-engine, kind string, member string, index int, declarations ref model-index, field document-value, indent string
     if (kind.contains.start; 'list of ')
         item = collection-item-kind; kind, 'list of '
         item-class = item
@@ -424,7 +361,7 @@ function document-kind string; kind string
         return 'string'
     return 'map'
 
-function encode-field string throws consumer-error; engine ref template-engine, field document-value, index int, declarations document-value
+function encode-field string throws consumer-error; engine ref template-engine, field document-value, index int, declarations ref model-index
     member = text; (get; field, 'name')
     wire = text; (get; field, 'external_name')
     base = type-name; field
@@ -439,7 +376,7 @@ function encode-field string throws consumer-error; engine ref template-engine, 
         return (encode-list-field; engine, base, ('value.' + member), wire, index, declarations, field, '    ')
     return '    entries.append; ' + (source-quote; wire) + ', ' + (encode-expression; base, ('value.' + member), declarations, field) + "\n"
 
-function encode-list-field string throws consumer-error; engine ref template-engine, kind string, expression string, wire string, index int, declarations document-value, field document-value, indent string
+function encode-list-field string throws consumer-error; engine ref template-engine, kind string, expression string, wire string, index int, declarations ref model-index, field document-value, indent string
     item = collection-item-kind; kind, 'list of '
     item-expression = expression + '[item-index' + index + ']'
     values map of string, template-value = map;
@@ -450,7 +387,7 @@ function encode-list-field string throws consumer-error; engine ref template-eng
     values.set; 'wire', (text-value; (source-quote; wire))
     return render-code; engine, 'models/encode-list-field.trn.tpl', values
 
-function encode-expression string throws consumer-error; kind string, expression string, declarations document-value, field document-value
+function encode-expression string throws consumer-error; kind string, expression string, declarations ref model-index, field document-value
     if kind == 'string'
         return '(make-document-string; ' + expression + ')'
     if kind == 'bool'
@@ -469,7 +406,7 @@ function encode-expression string throws consumer-error; kind string, expression
     model-error; field, ('unsupported model field type: ' + kind)
     return ''
 
-function decode-expression string throws consumer-error; kind string, expression string, declarations document-value, field document-value
+function decode-expression string throws consumer-error; kind string, expression string, declarations ref model-index, field document-value
     if kind == 'string'
         return expression + '.scalar'
     if kind == 'bool'

@@ -1,10 +1,7 @@
-"""Compare the experimental graph export with exact selection through the live API.
+"""Exercise application-root selection with real builds and HTTP requests.
 
-Run GraphSelection.test_nested_response_and_openapi_match_exact_selection directly
-for live-only timings. Set TERRANE_HTTP_TEST_COLD=1 for fresh workspaces, or pass
---edit-item-name to this script to change only the default of the name field.
+Run: python packages/http-server/tests/integration/test_class_graph.py -v
 """
-from contextlib import contextmanager
 import http.client
 import json
 import os
@@ -12,7 +9,6 @@ from pathlib import Path
 import re
 import select
 import subprocess
-import sys
 import unittest
 
 from compiler_steps import fixture_workspace, run_compiler, write_input
@@ -20,20 +16,19 @@ from compiler_steps import fixture_workspace, run_compiler, write_input
 PACKAGE = Path(__file__).resolve().parents[2]
 COMPILER = os.environ.get('TERRANE', 'terrane')
 COMPILER_TIMEOUT = float(os.environ.get('TERRANE_CONSUMER_COMPILER_TIMEOUT', '1200'))
-SUITE = 'class-graph'
-PROJECTION_PROVIDER = 'projection-provider'
-SOURCE = '''namespace graph-test
+
+IMPORTS = '''namespace router-test
 from /core/collections import list, map
 from /core/errors import throwable
 from /core/networking import listen-tcp
-from /streaky/http-server import api, create-application
-from /streaky/http-server/annotations import route-group, endpoint, body, response-model, response-schema
-from /generated/http-server import mount-annotated
+from /streaky/http-server import api
+from /streaky/http-server/annotations import http-application, mount, route-group, endpoint, get, post, query, body, response-model, response-schema
 from /archive import item as archived-item
-
+'''
+MODELS = '''
 public class item
     @[doc; Display name from the catalog.]
-    name string = '{item_name}'
+    name string = 'one'
 
 public class page
     items list of item = list;
@@ -43,11 +38,68 @@ public class page
 @[response-model;]
 public class problem
     details (map of string, archived-item)|none = none
+'''
+HANDLERS = '''    @[get; '/items']
+    @[response-schema; status = 200, schema = page]
+    @[response-schema; status = 404, schema = archived-item]
+    @[response-schema; status = 409, schema = problem]
+    async function items page;
+        result = instance page;
+        result.items.append; (instance item;)
+        result.archived.append; (instance archived-item;)
+        return result
 
-@[route-group; prefix = '/api']
+    @[post; '/items']
+    async function submit page; incoming page
+        return incoming
+
+    @[get; '/lookup/{number}']
+    async function lookup int; number int, extra int = 2
+        return number + extra
+'''
+AUTO = IMPORTS + '''from /generated/http-server import build-application
+''' + MODELS + '''
+class private-service
+    hidden string = 'not a schema'
+
+@[http-application; openapi = '/api']
+class website uses api
+    private service private-service = instance private-service;
+
+    @[mount; '/api/a']
+    function first catalog;
+        return instance catalog;
+
+    @[mount; '/api/b']
+    function second catalog;
+        return instance catalog;
+
 class catalog uses api
-{handler}
+''' + HANDLERS + '''
+@[route-group;]
+class unused uses api
+    @[get; '/not-mounted']
+    async function hidden string;
+        return 'hidden'
 
+async function main throws throwable;
+    app = build-application; (instance website;)
+    listener = await listen-tcp; '127.0.0.1:0'
+    print; listener.local-address
+    await app.serve-listener; move listener
+
+main
+'''
+EXACT = IMPORTS + '''from /streaky/http-server import create-application
+from /generated/http-server import mount-annotated
+''' + MODELS + '''
+@[route-group; prefix = '/api/a']
+class catalog uses api
+''' + HANDLERS.replace("@[get; '/items']", "@[endpoint; path = '/items']").replace(
+    "@[post; '/items']", "@[endpoint; method = 'POST', path = '/items']").replace(
+    "incoming page", "@[body;] incoming page").replace(
+    "@[get; '/lookup/{number}']", "@[endpoint; path = '/lookup/{number}']").replace(
+    "number int, extra int = 2", "@[path;] number int, @[query;] extra int = 2") + '''
 async function main throws throwable;
     app = mount-annotated; (create-application;)
     listener = await listen-tcp; '127.0.0.1:0'
@@ -56,221 +108,396 @@ async function main throws throwable;
 
 main
 '''
-GET = """    @[endpoint; path = '/items']
-    @[response-schema; status = 200, schema = page]
-    @[response-schema; status = 404, schema = archived-item]
-    @[response-schema; status = 409, schema = problem]
-    async function items page;
-        result = instance page;
-        result.items.append; (instance item;)
-        result.archived.append; (instance archived-item;)
-        return result"""
-POST = """    @[endpoint; method = 'POST', path = '/items']
-    async function items page; @[body;] incoming page
-        return incoming"""
-ROOTS = ['catalog', 'page']
-EXACT = ROOTS + ['catalog::items', 'page::items', 'item', 'item::name']
-EXACT += ['page::archived', '/archive::item', '/archive::item::year']
+EXACT = EXACT.replace('endpoint, get, post, query, body,', 'endpoint, get, post, path, query, body,')
+EXACT_DECLARATIONS = [
+    'catalog', 'catalog::items', 'catalog::submit', 'catalog::submit::incoming',
+    'catalog::lookup', 'catalog::lookup::number', 'catalog::lookup::extra',
+    'page', 'page::items', 'page::archived', 'page::related', 'item', 'item::name',
+    'problem', 'problem::details', '/archive::item', '/archive::item::year',
+]
 
 
-def app_source(handler, item_name='one'):
-    return SOURCE.format(handler=handler, item_name=item_name)
-
-
-@contextmanager
-def app_workspace(name):
-    with fixture_workspace(SUITE, name) as root:
+class RouterSelection(unittest.TestCase):
+    def workspace(self):
+        root = self.enterContext(fixture_workspace('router-root', 'shared'))
         (root / 'src').mkdir(exist_ok=True)
         (root / 'archive').mkdir(exist_ok=True)
-        write_input(root / 'archive/model.trn', "namespace archive\npublic class item\n    year int = 2020\n")
-        yield root
+        write_input(root / 'archive/model.trn', 'namespace archive\npublic class item\n    year int = 2020\n')
+        return root
 
-
-class GraphSelection(unittest.TestCase):
-    live_item_name = 'one'
-
-    @classmethod
-    def setUpClass(cls):
-        # Live-only runs do not need the standalone generator or the relay.
-        cls.generator_build = None
-
-    def diagnostic_workspace(self):
-        return self.enterContext(app_workspace('diagnostics'))
-
-    def write_projection_relay(self, root):
-        # Command consumers use exact selection. For graph rejections, let
-        # Terrane project through a real exported tool that forwards unchanged
-        # to the standalone generator. Keep its sources outside the app's
-        # namespaces and its build cache separate from the app's own .trn.
-        provider = root / PROJECTION_PROVIDER
-        (provider / 'src').mkdir(parents=True, exist_ok=True)
-        write_input(provider / 'src/main.trn', "namespace graph-fixture/projection\npublic constant witness = 0\n")
-        write_input(provider / 'package.toml', '''package = "graph-fixture/projection"
-artifact = "library"
-[namespaces]
-"graph-fixture/projection" = "src"
-[consumer-tools.forward]
-path = "relay/package.toml"
-selection = "class-graph"
-''')
-        relay = provider / 'relay'
-        (relay / 'src').mkdir(parents=True, exist_ok=True)
-        write_input(relay / 'package.toml', '''package = "graph-relay"
-artifact = "executable"
-prelude = false
-[namespaces]
-graph-relay = "src"
-''')
-        write_input(relay / 'src/main.trn', '''namespace graph-relay
-function main;
-    rust
-        use std::os::unix::process::CommandExt as _;
-        let executable = std::env::args_os().nth(1).expect("missing HTTP generator path");
-        let error = std::process::Command::new(executable).exec();
-        panic!("cannot execute HTTP generator: {error}");
-''')
-
-    def generator_command(self, root):
-        cls = type(self)
-        if cls.generator_build is None:
-            cls.generator_build = run_compiler(
-                [COMPILER, 'build', str(PACKAGE / 'consumer')], label='HTTP generator for graph diagnostics',
-                cwd=root, capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
-        built = cls.generator_build
-        self.assertEqual(built.returncode, 0, built.stderr)
-        return built.stdout.strip().splitlines()[-1]
-
-    def check(self, root, names, label, *, graph=False):
-        generator = json.dumps(self.generator_command(root))
-        if graph:
-            self.write_projection_relay(root)
-            consumer = f'tool = "graph-fixture/projection::forward"\nargs = [{generator}]'
-            dependencies = f'[terrane-dependencies.graph-fixture.projection]\npath = "{PROJECTION_PROVIDER}"\n'
-        else:
-            consumer = f'command = {generator}'
-            dependencies = ''
-        return self.compile_app(root, 'check', names, consumer, label, dependencies)
-
-    def build(self, root, tool, names, label):
-        return self.compile_app(root, 'build', names, f'tool = "streaky/http-server::{tool}"', label)
-
-    def compile_app(self, root, action, names, consumer, label, dependencies=''):
-        write_input(root / 'package.toml', f'''package = "graph-test"
+    def manifest(self, root, declarations=None, selected_root=None, *, extra_consumers=''):
+        selection = ''
+        if declarations is not None:
+            names = [name if name.startswith('/') else '/router-test::' + name for name in declarations]
+            selection = 'declarations = ' + json.dumps(names) + '\n'
+        if selected_root is not None:
+            selection += 'root = ' + json.dumps(selected_root) + '\n'
+        write_input(root / 'package.toml', f'''package = "router-test"
 artifact = "executable"
 [namespaces]
-graph-test = "src"
+router-test = "src"
 archive = "archive"
 [terrane-dependencies.streaky.http-server]
 path = {json.dumps(os.path.relpath(PACKAGE, root))}
-{dependencies}[consumers.http]
-{consumer}
-declarations = {json.dumps([name if name.startswith('/') else '/graph-test::' + name for name in names])}
-''')
+[consumers.http]
+tool = "streaky/http-server::http"
+{selection}{extra_consumers}''')
+
+    def compile(self, root, action, label):
         return run_compiler([COMPILER, action, str(root)], label=label, cwd=root,
                             capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
 
-    def assert_rejected_at(self, root, result, prefix, name, message):
-        source_path = root / 'src/main.trn'
-        source = source_path.read_text(encoding='utf-8')
-        start = source.index(prefix + name) + len(prefix)
-        line = 1 + source.count('\n', 0, start)
-        column = start - source.rfind('\n', 0, start)
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        diagnostic = f'{source_path}:{line}:{column}: error[S2061]: {message}'
-        self.assertRegex(result.stderr, rf'(?m)^{re.escape(diagnostic)}$')
-
-    def responses(self, built, *requests):
-        self.assertEqual(built.returncode, 0, built.stderr[-4000:])
-        server = subprocess.Popen([built.stdout.strip().splitlines()[-1]], stdout=subprocess.PIPE, text=True)
+    def responses(self, built, requests, *arguments, cwd=None):
+        self.assertEqual(built.returncode, 0, built.stderr[-6000:])
+        server = subprocess.Popen([built.stdout.strip().splitlines()[-1], *arguments],
+                                  stdout=subprocess.PIPE, text=True, cwd=cwd)
         try:
             self.assertTrue(select.select([server.stdout], [], [], 10)[0], 'missing listener address')
             host, port = server.stdout.readline().strip().rsplit(':', 1)
-            def fetch(path, verb='GET', body=None):
+            results = []
+            for method, path, body in requests:
                 conn = http.client.HTTPConnection(host, int(port), timeout=5)
                 try:
-                    conn.request(verb, path, body, {'Content-Type': 'application/json'} if body else {})
+                    conn.request(method, path, body, {'Content-Type': 'application/json'} if body else {})
                     response = conn.getresponse()
-                    self.assertEqual(response.status, 200)
-                    return json.loads(response.read())
+                    payload = response.read()
+                    results.append((response.status, json.loads(payload) if response.status == 200 else None))
                 finally:
                     conn.close()
-            return tuple(fetch(*request) for request in requests)
+            return results
         finally:
             server.kill()
             server.communicate(timeout=5)
 
-    def test_nested_response_and_openapi_match_exact_selection(self):
-        # Mount POST in the same app but outside the GET OpenAPI document, so
-        # parity still compares the complete unfiltered document.
-        hidden_post = "\n\n@[route-group; prefix = '/api', document = false]\nclass submission uses api\n" + POST
+    def reject(self, root, source, message, *, origin=None):
+        write_input(root / 'src/main.trn', source)
+        result = self.compile(root, 'check', message)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        position = r'\d+:\d+'
+        if origin is not None:
+            offset = source.index(origin)
+            line = source.count('\n', 0, offset) + 1
+            column = offset - source.rfind('\n', 0, offset)
+            position = f'{line}:{column}'
+        filename = re.escape(str(root / 'src/main.trn'))
+        self.assertRegex(result.stderr, rf'(?m)^{filename}:{position}: error\[S2061\]:[^\n]*{re.escape(message)}')
+
+    def test_rooted_routes_exact_parity_and_warm_membership(self):
+        root = self.workspace()
         data = {'items': [{'name': 'submitted'}], 'archived': [{'year': 1999}], 'related': [{'year': 1980}]}
-        get_requests = (('/api/items',), ('/api/openapi.json',))
-        with app_workspace('exact-live') as root:
-            write_input(root / 'src/main.trn', app_source(GET + hidden_post, self.live_item_name))
-            names = EXACT + ['problem', 'submission', 'submission::items', 'submission::items::incoming']
-            exact = self.build(root, 'http', names, 'exact GET and typed POST app')
-            body, openapi, posted = self.responses(exact, *get_requests, ('/api/items', 'POST', json.dumps(data)))
-        self.assertEqual(posted, data)
-        self.assertEqual(body, {'items': [{'name': self.live_item_name}], 'archived': [{'year': 2020}], 'related': None})
-        self.assertIn('Display name from the catalog.', json.dumps(openapi['components']['schemas']))
-        with app_workspace('graph-live') as root:
-            write_input(root / 'src/main.trn', app_source(GET, self.live_item_name))
-            graph = self.build(root, 'http-graph', ROOTS + ['problem'], 'graph GET app')
-            self.assertEqual(self.responses(graph, *get_requests), (body, openapi))
-        responses = openapi['paths']['/api/items']['get']['responses']
-        schemas = openapi['components']['schemas']
-        def response_ref(status):
-            return responses[status]['content']['application/json']['schema']['$ref']
-        fields = schemas[response_ref('200').split('/')[-1]]['properties']
-        archived = response_ref('404')
-        self.assertEqual(archived, fields['archived']['items']['$ref'])
-        self.assertNotEqual(archived, fields['items']['items']['$ref'])
-        array, null = fields['related']['anyOf']
-        self.assertEqual((array['items']['$ref'], null), (archived, {'type': 'null'}))
-        mapping, null = schemas[response_ref('409').split('/')[-1]]['properties']['details']['anyOf']
-        self.assertEqual((mapping['additionalProperties']['$ref'], null), (archived, {'type': 'null'}))
+        requests = [('GET', '/api/a/items', None), ('POST', '/api/a/items', json.dumps(data)),
+                    ('GET', '/api/a/lookup/7', None), ('GET', '/api/a/lookup/7?extra=5', None),
+                    ('GET', '/api/a/openapi.json', None)]
+        self.manifest(root, EXACT_DECLARATIONS)
+        write_input(root / 'src/main.trn', EXACT)
+        exact = self.responses(self.compile(root, 'build', 'exact selection'), requests)
+        self.assertEqual([r[0] for r in exact], [200] * len(requests))
+        self.assertEqual(exact[1][1], data)
+        self.assertEqual((exact[2][1], exact[3][1]), (9, 12))
 
-    def test_typed_body_needs_parameter_annotation_record(self):
-        root = self.diagnostic_workspace()
-        write_input(root / 'src/main.trn', app_source(POST))
-        graph = self.check(root, ROOTS, 'graph parameter annotation rejection', graph=True)
-        self.assert_rejected_at(root, graph, 'async function ', 'items',
-                                'http-graph cannot read parameter annotations on /graph-test::catalog::items; '
-                                'use streaky/http-server::http and select the parameter declarations')
+        self.manifest(root)
+        write_input(root / 'src/main.trn', AUTO)
+        auto_requests = requests[:-1] + [('GET', '/api/openapi.json', None),
+            ('GET', '/api/b/items', None), ('GET', '/api/b/lookup/7', None),
+            ('GET', '/not-mounted', None)]
+        auto = self.responses(self.compile(root, 'build', 'application root'), auto_requests)
+        self.assertEqual(auto[:4], exact[:4])
+        self.assertEqual(auto[5], exact[0])
+        self.assertEqual(auto[6], exact[2])
+        self.assertEqual(auto[7][0], 404)
+        exact_schema, schema = exact[4][1], auto[4][1]
+        self.assertEqual(auto[4][0], 200)
+        self.assertEqual(set(schema['paths']), {'/api/a/items', '/api/a/lookup/{number}',
+                                                '/api/b/items', '/api/b/lookup/{number}'})
+        first = schema['paths']['/api/a/items']['get']
+        second = schema['paths']['/api/b/items']['get']
+        self.assertNotEqual(first['operationId'], second['operationId'])
+        self.assertEqual(first['responses'], exact_schema['paths']['/api/a/items']['get']['responses'])
+        schemas = schema['components']['schemas']
+        self.assertIn('Display name from the catalog.', json.dumps(schemas))
+        self.assertNotIn('private-service', json.dumps(schemas))
+        problem_ref = first['responses']['409']['content']['application/json']['schema']['$ref']
+        problem_fields = schemas[problem_ref.split('/')[-1]]['properties']
+        self.assertIn('details', problem_fields)
 
-    def test_ambiguous_handler_result(self):
-        handler = """    @[endpoint; path = '/items']
-    async function items item;
-        return instance item;"""
-        root = self.diagnostic_workspace()
-        write_input(root / 'src/main.trn', app_source(handler))
-        for tool, names in [('http', EXACT), ('http-graph', ROOTS)]:
-            with self.subTest(tool=tool):
-                result = self.check(root, names, f'{tool} ambiguous handler result', graph=tool == 'http-graph')
-                self.assert_rejected_at(root, result, 'async function ', 'items',
-                                        'ambiguous short model name in HTTP handler result: item')
+        added = "    @[get; '/new']\n    async function added string;\n        return 'new'\n\n"
+        edited = AUTO.replace('class catalog uses api\n', 'class catalog uses api\n' + added)
+        write_input(root / 'src/main.trn', edited)
+        new = self.responses(self.compile(root, 'build', 'add endpoint without manifest edit'),
+                             [('GET', '/api/a/new', None), ('GET', '/api/openapi.json', None)])
+        self.assertEqual(new[0], (200, 'new'))
+        self.assertIn('/api/a/new', new[1][1]['paths'])
+        self.assertIn('/api/b/new', new[1][1]['paths'])
+        write_input(root / 'src/main.trn', AUTO)
+        removed = self.responses(self.compile(root, 'build', 'remove endpoint without manifest edit'),
+                                 [('GET', '/api/a/new', None), ('GET', '/api/openapi.json', None)])
+        self.assertEqual(removed[0][0], 404)
+        self.assertNotIn('/api/a/new', removed[1][1]['paths'])
+        self.assertNotIn('/api/b/new', removed[1][1]['paths'])
 
-    def test_ambiguous_body_model(self):
-        root = self.diagnostic_workspace()
-        handler = POST.replace('incoming page', 'incoming item').replace('return incoming', 'return instance page;')
-        write_input(root / 'src/main.trn', app_source(handler))
-        result = self.check(root, EXACT + ['catalog::items::incoming'], 'exact ambiguous body model')
-        self.assert_rejected_at(root, result, 'async function ', 'items',
-                                'ambiguous short model name in HTTP body parameter: item')
+    def test_two_roots_share_float_models_across_namespaces(self):
+        root = self.workspace()
+        self.manifest(root, selected_root='/router-test::weather', extra_consumers='''
+[consumers.lab]
+tool = "streaky/http-server::http"
+root = "/router-test::lab"
+args = ["--namespace", "generated/lab"]
+''')
+        write_input(root / 'src/main.trn', IMPORTS + '''from /core/process import arguments
+from /streaky/http-server import application
+from /generated/http-server import build-application as build-weather
+from /generated/lab import build-application as build-lab
+
+public class measurement
+    reading float
+    tolerance float32
+
+@[http-application;]
+class weather uses api
+    @[post; '/weather']
+    async function record measurement; incoming measurement
+        return incoming
+
+@[http-application;]
+class lab uses api
+    @[post; '/lab']
+    async function record measurement; incoming measurement
+        return incoming
+
+function selected-application application;
+    supplied = arguments;
+    if supplied[0].text == 'lab'
+        return build-lab; (instance lab;)
+    return build-weather; (instance weather;)
+
+async function main throws throwable;
+    app = selected-application;
+    listener = await listen-tcp; '127.0.0.1:0'
+    print; listener.local-address
+    await app.serve-listener; move listener
+
+main
+''')
+        built = self.compile(root, 'build', 'two generated float codec namespaces')
+        data = {'reading': 123456789.125, 'tolerance': 0.25}
+        for name in ('weather', 'lab'):
+            with self.subTest(root=name):
+                path = '/' + name
+                result, overflow, schema = self.responses(built, [
+                    ('POST', path, json.dumps(data)), ('POST', path, '{"tolerance":1e40}'),
+                    ('GET', '/openapi.json', None)], name)
+                self.assertEqual(result, (200, data))
+                self.assertEqual(overflow[0], 422)
+                self.assertEqual(set(schema[1]['paths']), {path})
+
+    def test_handler_models_with_the_same_short_name(self):
+        root = self.workspace()
+        self.manifest(root)
+        source = AUTO.replace(HANDLERS, '''    @[post; '/current']
+    async function current item; incoming item
+        return incoming
+
+    @[post; '/archived']
+    async function archived archived-item; incoming archived-item
+        return incoming
+''')
+        write_input(root / 'src/main.trn', source)
+        current, archived, schema = self.responses(self.compile(root, 'build', 'qualified handler models'), [
+            ('POST', '/api/a/current', '{"name":"new"}'), ('POST', '/api/a/archived', '{"year":1995}'),
+            ('GET', '/api/openapi.json', None)])
+        self.assertEqual(current, (200, {'name': 'new'}))
+        self.assertEqual(archived, (200, {'year': 1995}))
+        for path, field in [('current', 'name'), ('archived', 'year')]:
+            operation = schema[1]['paths']['/api/a/' + path]['post']
+            for body in (operation['requestBody'], operation['responses']['200']):
+                ref = body['content']['application/json']['schema']['$ref']
+                model = schema[1]['components']['schemas'][ref.split('/')[-1]]
+                self.assertEqual(set(model['properties']), {field})
 
     def test_optional_collection_elements_rejected_at_field(self):
-        root = self.diagnostic_workspace()
-        for shape, message in [('list of (archived-item|none)', 'list elements cannot be optional'),
-                               ('map of string, (string|none)', 'map values cannot be optional')]:
+        root = self.workspace()
+        self.manifest(root)
+        for shape, reason in [('list of (archived-item|none)', 'list elements cannot be optional'),
+                              ('map of string, (string|none)', 'map values cannot be optional')]:
             with self.subTest(shape=shape):
-                source = app_source(GET).replace('(map of string, archived-item)|none = none', shape)
-                write_input(root / 'src/main.trn', source)
-                result = self.check(root, ROOTS + ['problem'], f'graph rejects {shape}', graph=True)
-                self.assert_rejected_at(root, result, '    ', 'details', f'unsupported model field type: {message}')
+                source = AUTO.replace('(map of string, archived-item)|none = none', shape)
+                self.reject(root, source, 'unsupported model field type: ' + reason, origin='details ')
+
+    def test_openapi_path_depends_on_the_published_document(self):
+        root = self.workspace()
+        self.manifest(root)
+        (root / 'public').mkdir(exist_ok=True)
+        write_input(root / 'public/version.json', '{"version": 3}')
+        source = IMPORTS + '''from /generated/http-server import build-application
+from /streaky/http-server/annotations import api-documentation, static-directory
+
+@[http-application; openapi = '/api']
+class website
+    @[mount; '/']
+    function routes gateway;
+        return instance gateway;
+
+class gateway
+    @[mount; '/vendor']
+    function vendor partner;
+        return instance partner;
+
+    @[mount; '/assets']
+    function files resources;
+        return instance resources;
+
+@[static-directory; path = '/data', directory = 'public']
+class resources
+
+@[api-documentation; title = 'Vendor API']
+class partner uses api
+    @[get; '/openapi.json']
+    async function schema string;
+        return 'vendor'
+
+async function main throws throwable;
+    app = build-application; (instance website;)
+    listener = await listen-tcp; '127.0.0.1:0'
+    print; listener.local-address
+    await app.serve-listener; move listener
+
+main
+'''
+        write_input(root / 'src/main.trn', source)
+        built = self.compile(root, 'build', 'independent vendor and application documents')
+        vendor, published, static = self.responses(built, [
+            ('GET', '/vendor/openapi.json', None), ('GET', '/api/openapi.json', None),
+            ('GET', '/assets/data/version.json', None)], cwd=root)
+        self.assertEqual(vendor, (200, 'vendor'))
+        self.assertEqual(published[1]['info']['title'], 'Vendor API')
+        self.assertEqual(set(published[1]['paths']), {'/vendor/openapi.json'})
+        self.assertEqual(static, (200, {'version': 3}))
+        self.assertNotRegex(built.stderr, r'http-server\.trn:\d+:\d+: warning\[W4001\]')
+
+        conflict = source.replace("@[mount; '/vendor']", "@[mount; '/api']")
+        message = 'HTTP route conflicts with the application OpenAPI document'
+        self.reject(root, conflict, message, origin='schema string;')
+        hidden = conflict.replace('class partner uses api', '@[route-group; document = false]\nclass partner uses api')
+        write_input(root / 'src/main.trn', hidden)
+        result = self.responses(self.compile(root, 'build', 'no documented endpoints'),
+                                [('GET', '/api/openapi.json', None)], cwd=root)
+        self.assertEqual(result, [(200, 'vendor')])
+        mixed = hidden.replace('class website\n', '''class website uses api
+    @[get; '/status']
+    async function status int;
+        return 1
+
+''')
+        self.reject(root, mixed, message, origin='schema string;')
+
+    def test_custom_transport_and_schema_share_one_mount(self):
+        root = self.workspace()
+        self.manifest(root)
+        source = IMPORTS + '''from /generated/http-server import build-application, openapi-json
+from /streaky/http-server import controller
+from /streaky/http-server/internal import routes, http-method, incoming-request, wire-response, encoded-response
+
+@[http-application; openapi = '/api']
+class website
+    @[mount; '/api']
+    function downloads transfers;
+        return instance transfers;
+
+@[route-group; custom-controller = true]
+class transfers implements controller
+    @[get; '/download', operation-id = 'readDownload']
+    async function download int;
+        return 42
+
+    async function deliver wire-response; request incoming-request
+        value = await this.download;
+        return encoded-response; 200, 'application/json', ('[' + value + ']')
+
+    consuming function routes routes; registered routes
+        return registered.endpoint; (instance http-method::get;), '/download', this.deliver
+
+async function main throws throwable;
+    schema = (openapi-json;).replace; 'HTTP API', 'Downloads'
+    app = build-application; (instance website;), move schema
+    listener = await listen-tcp; '127.0.0.1:0'
+    print; listener.local-address
+    await app.serve-listener; move listener
+
+main
+'''
+        write_input(root / 'src/main.trn', source)
+        download, original, published = self.responses(
+            self.compile(root, 'build', 'custom controller and schema'),
+            [('GET', '/api/download', None), ('GET', '/download', None), ('GET', '/api/openapi.json', None)])
+        self.assertEqual(download, (200, [42]))
+        self.assertEqual(original[0], 404)
+        self.assertEqual(published[0], 200)
+        self.assertEqual(published[1]['info']['title'], 'Downloads')
+        self.assertEqual(published[1]['paths']['/api/download']['get']['operationId'], 'readDownload')
+        self.manifest(root, ['transfers', 'transfers::download'])
+        self.reject(root, source, 'custom-controller requires application-root selection')
+
+    def test_invalid_router_graphs(self):
+        root = self.workspace()
+        self.manifest(root)
+        prefix = IMPORTS + '\n@[http-application;]\nclass website uses api\n'
+        cases = [
+            ("    @[mount; '/loop']\n    function loop website;\n        return instance website;\n",
+             'HTTP mount cycle'),
+            ("    @[mount; '/t/{tenant}']\n    function captured child;\n        return instance child;\n\n"
+             "class child uses api\n    @[get; '/x']\n    async function index string;\n        return 'ok'\n",
+             'HTTP mount prefixes cannot bind path parameters'),
+            ("    @[get; '/item']\n    @[post; '/item']\n    async function item string;\n        return 'ok'\n",
+             'HTTP handler requires exactly one endpoint annotation'),
+            ("    @[mount; '/same']\n    function first child;\n        return instance child;\n\n"
+             "    @[mount; '/same']\n    function second child;\n        return instance child;\n\n"
+             "class child uses api\n    @[get; '/item']\n    async function item string;\n        return 'ok'\n",
+             'duplicate HTTP method/path route'),
+            ("    @[mount; '/child']\n    async function child-router child;\n        return instance child;\n\n"
+             "class child uses api\n    @[get; '/']\n    async function index string;\n        return 'ok'\n",
+             'HTTP mount requires a safe synchronous instance method without parameters or throws'),
+            ("    @[mount; '/child']\n    function child-router string;\n        return 'wrong'\n",
+             'HTTP mount must return a concrete router class'),
+            ("    @[mount; '/files']\n    function downloads child;\n        return instance child;\n\n"
+             "@[route-group; custom-controller = true]\nclass child\n    name string\n",
+             'custom-controller requires at least one annotated endpoint'),
+        ]
+        for source, message in cases:
+            with self.subTest(message=message):
+                self.reject(root, prefix + source + '\nfunction main int;\n    return 0\n', message)
+
+    def test_empty_mount_rejected_at_factory_even_with_other_routes(self):
+        root = self.workspace()
+        self.manifest(root)
+        source = AUTO.replace('class website uses api\n', '''class website uses api
+    @[mount; '/empty']
+    function forgotten private-service;
+        return instance private-service;
+
+''')
+        self.reject(root, source, 'HTTP mount target /router-test::private-service has no annotated endpoints',
+                    origin='forgotten private-service;')
+
+    def test_default_schema_and_explicit_root_selection(self):
+        root = self.workspace()
+        source = AUTO.replace("@[http-application; openapi = '/api']", '@[http-application;]')
+        source = source.replace(
+            'async function main throws throwable;',
+            "@[http-application;]\nclass another uses api\n    @[get; '/other']\n"
+            "    async function other string;\n        return 'other'\n\n"
+            'async function main throws throwable;')
+        self.manifest(root, selected_root='/router-test::website')
+        write_input(root / 'src/main.trn', source)
+        results = self.responses(self.compile(root, 'build', 'select one application root'),
+                                 [('GET', '/openapi.json', None), ('GET', '/other', None)])
+        self.assertEqual(results[0][0], 200)
+        self.assertIn('/api/a/items', results[0][1]['paths'])
+        self.assertEqual(results[1][0], 404)
+        self.manifest(root)
+        result = self.compile(root, 'check', 'ambiguous application roots')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('root', result.stderr.lower())
 
 
 if __name__ == '__main__':
-    if '--edit-item-name' in sys.argv:
-        sys.argv.remove('--edit-item-name')
-        GraphSelection.live_item_name = 'two'
     unittest.main()

@@ -1,0 +1,100 @@
+namespace http-server-consumer
+
+from /core/build/consumer import get, text, consumer-error
+from /core/build/consumer/cache import source-cache
+from /core/codecs import encode-hex
+from /core/collections import list, map, range
+from /core/documents import document-map-entries, document-value, make-document-none, make-document-string
+from /core/process import arguments
+from /core/random import digest-bytes, sha256
+from /http-server-consumer/documents import object-value, encode-document
+from /streaky/template import template-identifier-valid
+
+function source-digest string; value string
+    checksum = digest-bytes; (sha256;), (value.encode; utf8)
+    return encode-hex; checksum.value.value
+
+private function output-namespace string throws consumer-error;
+    args = arguments;
+    if args.length == 0
+        return 'generated/http-server'
+    if args.length != 2 or args[0].text != '--namespace'
+        fail; (make-document-none;), 'expected --namespace followed by a canonical namespace'
+    name = args[1].text
+    if name == '' or (name.contains.start; '/') or (name.contains.end; '/')
+        fail; (make-document-none;), 'invalid HTTP output namespace'
+    for segment in (name.split; '/')
+        if not (template-identifier-valid; segment)
+            fail; (make-document-none;), 'invalid HTTP output namespace'
+    return name
+
+# Remember only the last validated input and its complete output inventory.
+# The compiler independently verifies each offered body and the tool identity.
+class http-output
+    header string
+    private offers document-value
+    private cache source-cache
+    private inventory map of string, document-value
+    private entries map of string, string
+
+    function construct; request document-value
+        this.header = 'namespace ' + (output-namespace;) + "\n\n"
+        this.offers = get; (get; request, 'preparation'), 'reusable_sources'
+        declarations = get; request, 'declarations'
+        roots = get; request, 'roots'
+        inputs list of string = list; (source-digest; declarations.encoded), roots.encoded
+        this.cache = instance source-cache; request, inputs
+
+    function replay bool throws consumer-error;
+        if this.offers.kind != 'map' or (this.offers.length;) == 0
+            return false
+        saved = this.cache.load;
+        if saved != none
+            if saved != (encode-document; this.offers, this.offers)
+                return false
+        else
+            return false
+        print; '{"format":1,"diagnostics":[],"generated_sources":['
+        for index in (range; 0, (this.offers.length;))
+            if index != 0
+                print; ','
+            name = make-document-string; (this.offers.key; index)
+            print; '{"identity":' + name.encoded + ',"reuse":true}'
+        print; ']}'
+        return true
+
+    mutable function add; identity string, body string
+        source = this.header + body
+        entry = '{"identity":"' + identity + '",'
+        if this.offers.kind == 'map'
+            digest = source-digest; source
+            values = instance document-map-entries;
+            values.append; 'sha256', (make-document-string; digest)
+            metadata = object-value; values, this.offers
+            this.inventory.set; identity, metadata
+            offer = get; this.offers, identity
+            if (text; (get; offer, 'sha256')) == digest
+                this.entries.set; identity, (entry + '"reuse":true}')
+                return
+            entry = entry + '"cache_metadata":' + metadata.encoded + ','
+        encoded = make-document-string; source
+        this.entries.set; identity, (entry + '"source":' + encoded.encoded + '}')
+
+    consuming function emit throws consumer-error;
+        # Match the compiler's sorted offer order on cache hits so source IDs
+        # do not change between a fresh build and its first unchanged repeat.
+        names = this.entries.keys;
+        names.sort;
+        if this.offers.kind == 'map'
+            inventory-entries = instance document-map-entries;
+            for name in names
+                inventory-entries.append; name, this.inventory[name]
+            expected = object-value; move inventory-entries, this.offers
+            this.cache.store; (encode-document; expected, this.offers)
+        # Do not write a partial protocol response if validation or rendering fails.
+        print; '{"format":1,"diagnostics":[],"generated_sources":['
+        for index in (range; 0, names.length)
+            if index != 0
+                print; ','
+            print; this.entries[names[index]]
+        print; ']}'

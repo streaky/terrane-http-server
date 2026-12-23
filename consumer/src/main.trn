@@ -2,8 +2,7 @@ namespace http-server-consumer
 
 from /core/build/consumer import
     get, at, text, truth, scalar, annotation-payload, read-request,
-    emit-source, emit-error, error-origin, consumer-error
-from /core/build/consumer/cache import source-cache
+    emit-error, error-origin, consumer-error
 from /core/collections import list, range, map
 from /core/documents import
     document-value, document-map-entries, make-document-none,
@@ -17,11 +16,10 @@ from /http-server-consumer/documents import
     object-value, list-value, encode-document, type-schema, source-quote,
     operation-documentation, declaration-documentation
 from /http-server-consumer/models import
-    codec-model-identity, model-reference, model-schemas, model-codecs, model-encoder,
-    model-decoder, http-declarations
+    codec-model-identity, model-reference, model-schemas, model-codec-source,
+    model-encoder, model-decoder, response-model-class, floating-codecs
 from /http-server-consumer/examples import declaration-examples
 from /http-server-consumer/formats import
-    response-policy, read-response-policy, selected-response-policy,
     read-request-policy, request-format-list-source, form-body-schema,
     format-list-source, xml-response-schema, format-media-type
 from /http-server-consumer/overview import api-info
@@ -29,26 +27,30 @@ from /http-server-consumer/responses import
     response-spec, response-specs, declared-schema, status-response, has-status,
     response-description, response-with-content
 
-function template-operations list of template-value throws consumer-error; operations list of operation, owner string
+function template-operations list of template-value throws consumer-error; operations ref list of operation, first int
     values list of template-value = list
-    for index in (range; 0, operations.length)
-        item = operations[index]
+    for index in (range; first, operations.length)
+        item = ref operations[index]
         fields map of string, template-value = map;
-        fields.set; 'index', (text-value; (index.to-string;))
+        fields.set; 'index', (text-value; ((index - first).to-string;))
         fields.set; 'method-key', (text-value; (method-key; item.method, (make-document-none;)))
         fields.set; 'path-source', (text-value; (source-quote; item.path))
         fields.set; 'adapter', (text-value; item.adapter)
-        fields.set; 'selected', (bool-value; item.owner == owner)
         fields.set; 'negotiated', (bool-value; item.negotiated)
         values.append; (template-object-value; fields)
     return values
 
-function controller-source string throws consumer-error; engine ref template-engine, name string, owner string, source-type string, operations list of operation
+function controller-source string throws consumer-error; engine ref template-engine, name string, owner string, operations ref list of operation, first int
     values map of string, template-value = map;
     values.set; 'name', (text-value; name)
-    values.set; 'source-type', (text-value; source-type)
-    values.set; 'operations', (template-list-value; (template-operations; operations, owner))
-    return render-code; engine, 'http/controller-source.trn.tpl', values
+    alias = name + '-source'
+    values.set; 'source-type', (text-value; alias)
+    values.set; 'operations', (template-list-value; (template-operations; operations, first))
+    pieces = owner.split; '::'
+    imports = 'from ' + pieces[0] + ' import ' + pieces[1] + ' as ' + alias
+    values.set; 'imports', (text-value; imports)
+    preamble = render-code; engine, 'http/preamble.trn.tpl', values
+    return preamble + (render-code; engine, 'http/controller-source.trn.tpl', values)
 
 class operation
     path string
@@ -80,19 +82,6 @@ function metadata-string string throws consumer-error; metadata document-value, 
     if value.kind != 'string'
         fail; record, ('HTTP metadata field ' + key + ' must be a string')
     return text; value
-
-function parameter-record document-value throws consumer-error; declarations document-value, identity string, name string, parent document-value
-    wanted = identity + '::' + name
-    result = make-document-none;
-    count int = 0
-    for index in (range; 0, (declarations.length;))
-        record = at; declarations, index
-        if (text; (get; record, 'kind')) == 'parameter' and (text; (get; record, 'identity')) == wanted
-            result = record
-            count = count + 1
-    if count != 1
-        fail; parent, ('handler parameter ' + (source-quote; wanted) + ' must have exactly one selected declaration record')
-    return result
 
 function method-key string throws consumer-error; value string, record document-value
     switch value
@@ -166,37 +155,24 @@ function default-json document-value throws consumer-error; value document-value
     return make-document-bool; (text; raw) == 'true'
 
 
-function route-group-record document-value throws consumer-error; declarations document-value, identity string, declaration document-value
-    for index in (range; 0, (declarations.length;))
-        record = at; declarations, index
-        if (text; (get; record, 'identity')) == identity and (text; (get; record, 'kind')) == 'class'
-            metadata = annotation-payload; record, 'route-group', '/streaky/http-server/annotations'
-            if metadata.kind == 'none'
-                fail; record, 'HTTP endpoint method requires route-group metadata on its selected class'
-            return record
-    fail; declaration, 'HTTP endpoint method requires its selected class declaration'
-    return make-document-none;
-
-function make-operation operation throws consumer-error; declaration document-value, declarations document-value, index int, policies map of string, response-policy, method string
-    metadata = annotation-payload; declaration, 'endpoint', '/streaky/http-server/annotations'
+function make-operation operation throws consumer-error; handler ref handler-contract, plan ref http-plan, group ref mounted-group, index int, method string
+    declaration = handler.declaration
+    metadata = handler.metadata
+    declarations = ref plan.models
+    inferred = plan.root != ''
     path = metadata-string; metadata, 'path', declaration
     method-key; method, declaration
     route-shape; path, declaration
-    if path == '/openapi.json'
+    mounted-path = compose-path; group.prefix, path
+    if inferred
+        if mounted-path == plan.document-path
+            fail; declaration, 'HTTP route conflicts with the application OpenAPI document'
+    else if path == '/openapi.json'
         fail; declaration, '/openapi.json is reserved for the generated OpenAPI document'
     signature = get; declaration, 'signature'
     identity = text; (get; declaration, 'identity')
     pieces = identity.split; '::'
-    if pieces.length != 3
-        fail; declaration, 'HTTP endpoint must be an instance method of a selected route-group class'
-    owner = pieces[0] + '::' + pieces[1]
-    group = route-group-record; declarations, owner, declaration
-    group-meta = annotation-payload; group, 'route-group', '/streaky/http-server/annotations'
-    prefix = metadata-string; group-meta, 'prefix', group
-    route-shape; prefix, group
-    if prefix != '/' and (prefix.contains.end; '/')
-        fail; group, 'HTTP route-group prefix must not have a trailing slash'
-    documented = truth; (scalar; (get; group-meta, 'document'))
+    owner = group.identity
     target = 'invocation.' + pieces[2]
     if not (truth; (get; signature, 'async')) or (truth; (get; signature, 'unsafe')) or (truth; (get; signature, 'static'))
         fail; declaration, 'HTTP handler must be a safe asynchronous instance method'
@@ -213,11 +189,16 @@ function make-operation operation throws consumer-error; declaration document-va
         result-optional = true
         result-kind = result-kind.replace; 'none|', ''
     result-none = result-kind == 'none' or result-kind == 'void'
+    result-shape = get; signature, 'result_shape'
+    if (text; (get; result-shape, 'kind')) == 'optional'
+        result-shape = get; result-shape, 'element'
+        result-optional = true
+    if (text; (get; result-shape, 'kind')) == 'class'
+        result-kind = text; (get; result-shape, 'identity')
     result-document = is-document; result-kind
     result-scalar = result-kind == 'string' or result-kind == 'int' or result-kind == 'bool'
     result-model = false
     if not result-none and not result-document and not result-scalar
-        # Callable metadata exposes only display text, not the nominal type.
         model-kind = codec-model-identity; result-kind, declarations, declaration, 'HTTP handler result'
         if model-kind != ''
             result-model = true
@@ -229,17 +210,18 @@ function make-operation operation throws consumer-error; declaration document-va
         fail; declaration, 'HTTP response content-type must be application/json, text/html, or text/plain'
     if not result-none and content-type != 'application/json' and result-kind != 'string'
         fail; declaration, 'HTML and plain-text endpoints must return string'
-    policy = selected-response-policy; policies, owner, declaration
+    policy = group.policy
     structured = not result-none and content-type == 'application/json'
     negotiated = structured and policy.negotiated
     operation-id = metadata-string; metadata, 'operation-id', declaration
-    methods = (metadata-string; metadata, 'method', declaration).split; '|'
+    methods = handler.methods.split; '|'
     if operation-id != '' and methods.length > 1
         fail; declaration, 'explicit operation-id cannot be used on an endpoint with multiple methods'
     if operation-id == ''
         try
             # Escape '_' first: ordered replacements must not re-escape later escape prefixes.
-            operation-id = identity.replace; (list; '_', '/', ':'), (list; '_5f', '_2f', '_3a')
+            mounted-identity = owner + '::' + pieces[2]
+            operation-id = mounted-identity.replace; (list; '_', '/', ':'), (list; '_5f', '_2f', '_3a')
         catch replace-error
             fail; declaration, 'HTTP operation identity escape table has unequal search/replacement counts'
         operation-id = 'operation' + operation-id + '_' + (method.lower;)
@@ -277,10 +259,14 @@ function make-operation operation throws consumer-error; declaration document-va
     for parameter-index in (range; 0, (parameters.length;))
         parameter = at; parameters, parameter-index
         name = text; (get; parameter, 'name')
-        record = parameter-record; declarations, identity, name, declaration
+        record = plan.parameter; identity, name, declaration
         if (truth; (get; parameter, 'mutable')) or (truth; (get; parameter, 'variadic'))
             fail; record, 'HTTP parameters cannot be mutable or variadic'
         kind = text; (get; parameter, 'type')
+        shape = get; parameter, 'type_shape'
+        model = (text; (get; shape, 'kind')) == 'class'
+        if model
+            kind = text; (get; shape, 'identity')
         path-meta = annotation-payload; record, 'path', '/streaky/http-server/annotations'
         query-meta = annotation-payload; record, 'query', '/streaky/http-server/annotations'
         body-meta = annotation-payload; record, 'body', '/streaky/http-server/annotations'
@@ -291,14 +277,20 @@ function make-operation operation throws consumer-error; declaration document-va
             count = count + 1
         if body-meta.kind != 'none'
             count = count + 1
-        if count != 1
+        if count > 1 or (count == 0 and not inferred)
             fail; record, 'HTTP parameter requires exactly one path, query, or body annotation'
+        path-bound = path-meta.kind != 'none'
+        body-bound = body-meta.kind != 'none'
+        if count == 0
+            path-bound = path.contains; ('{' + name + '}')
+            if not path-bound and model and (method == 'POST' or method == 'PUT' or method == 'PATCH')
+                body-bound = true
         variable = 'parameter-value' + parameter-index
         if parameter-index > 0
             arguments = arguments + ', '
         arguments = arguments + variable
         default = get; parameter, 'default'
-        if body-meta.kind != 'none'
+        if body-bound
             if body-index != -1 or default.kind != 'none'
                 fail; record, 'HTTP body requires one document-value or selected Terrane model parameter without a default'
             if not (is-document; kind)
@@ -313,7 +305,7 @@ function make-operation operation throws consumer-error; declaration document-va
             body-index = parameter-index
         else
             type-kind = text; (get; parameter, 'type_kind')
-            nullable-query = query-meta.kind != 'none' and type-kind == 'optional-scalar' and (kind == 'string|none' or kind == 'none|string')
+            nullable-query = not path-bound and type-kind == 'optional-scalar' and (kind == 'string|none' or kind == 'none|string')
             if nullable-query
                 if default.kind == 'none' or (text; (get; default, 'kind')) != 'none'
                     fail; record, 'optional HTTP string queries must declare a default of none'
@@ -322,11 +314,11 @@ function make-operation operation throws consumer-error; declaration document-va
                 fail; record, 'HTTP path/query parameters must be canonical string, int, or bool scalars'
             location = 'query'
             transport-meta = query-meta
-            if path-meta.kind != 'none'
+            if path-bound
                 location = 'path'
                 transport-meta = path-meta
             wire-kind = schema-type; kind
-            if location == 'query'
+            if location == 'query' and query-meta.kind != 'none'
                 override-kind = metadata-string; query-meta, 'schema-type', record
                 if override-kind != ''
                     if kind != 'string' or (override-kind != 'string' and override-kind != 'integer' and override-kind != 'number' and override-kind != 'boolean')
@@ -334,7 +326,9 @@ function make-operation operation throws consumer-error; declaration document-va
                     if override-kind != 'string' and not nullable-query and default.kind != 'none'
                         fail; record, 'HTTP query schema-type cannot override a string default'
                     wire-kind = override-kind
-            wire-name = metadata-string; transport-meta, 'name', record
+            wire-name = name
+            if transport-meta.kind != 'none'
+                wire-name = metadata-string; transport-meta, 'name', record
             if wire-name == ''
                 wire-name = name
             for previous in (range; 0, names.length)
@@ -402,7 +396,7 @@ function make-operation operation throws consumer-error; declaration document-va
     entries.append; 'parameters', parameter-list
     if body-index != -1
         body-parameter = at; parameters, body-index
-        body-record = parameter-record; declarations, identity, (text; (get; body-parameter, 'name')), declaration
+        body-record = plan.parameter; identity, (text; (get; body-parameter, 'name')), declaration
         body-meta = annotation-payload; body-record, 'body', '/streaky/http-server/annotations'
         request-policy = read-request-policy; body-meta, declaration
         request-explicit = request-policy.explicit
@@ -545,10 +539,7 @@ function make-operation operation throws consumer-error; declaration document-va
         adapter = adapter + "        if result != none\n    " + indented + "\n        else\n            return encoded-response; 204, '', ''\n"
     else
         adapter = adapter + encoded
-    mounted-path = path
-    if prefix != '/'
-        mounted-path = prefix + path
-    return instance operation; path, method, operation-id, schema, adapter, owner, mounted-path, documented, negotiated
+    return instance operation; path, method, operation-id, schema, adapter, owner, mounted-path, group.documented, negotiated
 
 
 function static-directory-source string throws consumer-error; declaration document-value, prefix string
@@ -595,27 +586,20 @@ function validate-api-source throws consumer-error; declaration document-value
     if not has-request or not has-response
         fail; declaration, 'HTTP route-group classes must provide api request/response fields; use api'
 
-class mounted-group
-    identity string
-    mount-name string
-    prefix string
-    manual bool
-    documented bool
-    static-source string
-
-    function construct; identity string, mount-name string, prefix string, manual bool, documented bool, static-source string
-        this.identity = identity
-        this.mount-name = mount-name
-        this.prefix = prefix
-        this.manual = manual
-        this.documented = documented
-        this.static-source = static-source
-
-function openapi-source string throws consumer-error; engine ref template-engine, operations list of operation, groups list of mounted-group, declarations document-value
+function openapi-source string throws consumer-error; engine ref template-engine, operations ref list of operation, plan ref http-plan
+    declarations = plan.declarations
+    groups = ref plan.groups
     indices map of string, int = map;
-    for item in operations
+    paths map of string, list of int = map;
+    for index in (range; 0, operations.length)
+        item = ref operations[index]
         if item.documented
             indices.set; item.owner, 0
+            if (paths.get.checked; item.mounted-path) == none
+                paths.set; item.mounted-path, (list; index)
+            else
+                methods = mutable ref paths[item.mounted-path]
+                methods.append; index
     parameters-source string = ''
     active-source string = ''
     all-source string = ''
@@ -641,32 +625,21 @@ function openapi-source string throws consumer-error; engine ref template-engine
         else
             automatic-source = automatic-source + 'true'
     source string = ''
-    path-names list of string = list
-    for current in operations
-        if not current.documented
-            continue
-        seen bool = false
-        for previous in path-names
-            if previous == current.mounted-path
-                seen = true
-        if seen
-            continue
-        path-names.append; current.mounted-path
+    for path in (paths.keys;)
         source = source + "    methods = ''\n"
-        for item in operations
-            if item.documented and item.mounted-path == current.mounted-path
-                owner-index = indices.get.checked; item.owner
-                if owner-index != none
-                    method-key-json = encode-document; (make-document-string; (method-key; item.method, declarations)), declarations
-                    schema-json = encode-document; (item.schema.to-document;), declarations
-                    method-source = source-quote; (method-key-json + ':' + schema-json)
-                    source = source + '    if show' + owner-index + "\n        methods = append-openapi-member; move methods, " + method-source + "\n"
-        key-json = encode-document; (make-document-string; current.mounted-path), declarations
+        for index in paths[path]
+            item = ref operations[index]
+            owner-index = indices[item.owner]
+            method-key-json = encode-document; (make-document-string; (method-key; item.method, declarations)), declarations
+            schema-json = encode-document; (item.schema.to-document;), declarations
+            method-source = source-quote; (method-key-json + ':' + schema-json)
+            source = source + '    if show' + owner-index + "\n        methods = append-openapi-member; move methods, " + method-source + "\n"
+        key-json = encode-document; (make-document-string; path), declarations
         key-source = source-quote; (key-json + ':{')
         source = source + "    if methods != ''\n        paths = append-openapi-member; move paths, (" + key-source + " + methods + '}}')\n"
     info-json = encode-document; (api-info; declarations), declarations
     component-entries = instance document-map-entries;
-    component-entries.append; 'schemas', (model-schemas; declarations)
+    component-entries.append; 'schemas', (model-schemas; plan.models)
     components-json = encode-document; (object-value; component-entries, declarations), declarations
     start = '{"openapi":"3.1.0","info":' + info-json + ',"servers":[{"url":"/"}],"paths":{'
     end = '},"components":' + components-json + '}'
@@ -678,16 +651,16 @@ function openapi-source string throws consumer-error; engine ref template-engine
     openapi-values.set; 'parameters', (text-value; parameters-source)
     openapi-values.set; 'active-arguments', (text-value; active-source)
     openapi-values.set; 'all-arguments', (text-value; all-source)
-    openapi-values.set; 'has-automatic-schema', (bool-value; has-automatic-schema)
+    openapi-values.set; 'has-automatic-schema', (bool-value; has-automatic-schema and plan.root == '')
     openapi-values.set; 'automatic-arguments', (text-value; automatic-source)
-    return render-code; engine, 'http/openapi-json.trn.tpl', openapi-values
+    return "from /streaky/http-server import application\n" + (render-code; engine, 'http/openapi-json.trn.tpl', openapi-values)
 
 function mount-source string; group mounted-group, index int
     signature = "\nfunction "
     if group.manual
         signature = "\npublic function "
     code = signature + group.mount-name + ' application; app application, source route-source' + index + "\n"
-    adapter = ', (instance annotated-group' + index + '; move source)'
+    adapter = ', (instance ' + group.controller-name + '; move source)'
     prefix = source-quote; group.prefix
     if group.documented
         code = code + '    app = app.mount-documented; ' + prefix + adapter + ', ' + (source-quote; group.identity) + "\n"
@@ -695,7 +668,7 @@ function mount-source string; group mounted-group, index int
         code = code + '    app = app.mount; ' + prefix + adapter + "\n"
     return code + group.static-source + "    return app\n"
 
-function mount-annotated-source string; groups list of mounted-group
+function mount-annotated-source string; groups ref list of mounted-group
     code string = ''
     schema-prefixes list of string = list
     for index in (range; 0, groups.length)
@@ -716,97 +689,92 @@ function mount-annotated-source string; groups list of mounted-group
             code = code + '    app = app.mount-openapi; ' + (source-quote; prefix) + ", schema\n"
     return "\npublic function mount-annotated application; app application\n" + code + "    return app\n"
 
-function generate string throws consumer-error; request document-value
-    engine = make-code-engine;
-    declarations = http-declarations; request
-    endpoints list of document-value = list
-    groups list of document-value = list
-    for index in (range; 0, (declarations.length;))
-        declaration = at; declarations, index
-        kind = text; (get; declaration, 'kind')
-        if kind == 'callable'
-            metadata = annotation-payload; declaration, 'endpoint', '/streaky/http-server/annotations'
-            if metadata.kind != 'none'
-                endpoints.append; declaration
-        else if kind == 'class'
-            metadata = annotation-payload; declaration, 'route-group', '/streaky/http-server/annotations'
-            if metadata.kind != 'none'
-                groups.append; declaration
-    policies map of string, response-policy = map
-    mounted-groups list of mounted-group = list
-    manual-names list of string = list
-    imports string = ''
+function exact-assembly string throws consumer-error; groups ref list of mounted-group
+    imports = "from /streaky/http-server import application\n"
+    mounts string = ''
     for index in (range; 0, groups.length)
         group = groups[index]
-        identity = text; (get; group, 'identity')
-        pieces = identity.split; '::'
+        pieces = group.owner.split; '::'
         imports = imports + 'from ' + pieces[0] + ' import ' + pieces[1] + ' as route-source' + index + "\n"
-        metadata = annotation-payload; group, 'route-group', '/streaky/http-server/annotations'
-        policies.set; identity, (read-response-policy; metadata, group)
-        validate-api-source; group
-        prefix = metadata-string; metadata, 'prefix', group
-        route-shape; prefix, group
-        manual = truth; (scalar; (get; metadata, 'manual'))
-        documented = truth; (scalar; (get; metadata, 'document'))
-        mount-name = 'register-annotated-group' + index
-        if manual
-            mount-name = 'mount-' + pieces[1]
-            if mount-name == 'mount-annotated'
-                fail; group, 'manual HTTP route-group mount name conflicts with mount-annotated'
-            for previous in manual-names
-                if previous == mount-name
-                    fail; group, 'duplicate manual HTTP route-group mount name'
-            manual-names.append; mount-name
-        mounted-groups.append; (instance mounted-group; identity, mount-name, prefix, manual, documented, (static-directory-source; group, prefix))
-    if endpoints.length == 0
-        fail; request, 'HTTP consumer requires at least one annotated endpoint'
-    operations list of operation = list
-    for index in (range; 0, endpoints.length)
-        declaration = endpoints[index]
-        metadata = annotation-payload; declaration, 'endpoint', '/streaky/http-server/annotations'
-        methods = (metadata-string; metadata, 'method', declaration).split; '|'
-        seen list of string = list
-        for method in methods
-            method-key; method, declaration
-            for previous-method in seen
-                if previous-method == method
-                    fail; declaration, 'duplicate method in HTTP endpoint method set'
-            seen.append; method
-            current = make-operation; declaration, declarations, operations.length, policies, method
-            for previous in operations
-                if current.identity == previous.identity
-                    fail; declaration, 'duplicate HTTP operation ID'
-                if current.mounted-path == previous.mounted-path and current.method == previous.method
-                    fail; declaration, 'duplicate HTTP method/path route'
-                if current.mounted-path != previous.mounted-path and (route-shape; current.mounted-path, declaration) == (route-shape; previous.mounted-path, declaration)
-                    fail; declaration, 'conflicting HTTP path placeholder names'
-            operations.append; current
-    generated-values map of string, template-value = map;
-    generated-values.set; 'imports', (text-value; imports)
-    generated-values.set; 'model-codecs', (text-value; (model-codecs; engine, declarations))
-    generated = render-code; engine, 'http/preamble.trn.tpl', generated-values
-    generated = generated + (openapi-source; engine, operations, mounted-groups, declarations)
+        mounts = mounts + (mount-source; group, index)
+    return imports + mounts + (mount-annotated-source; groups)
+
+class route-index
+    ids map of string, bool
+    methods map of string, bool
+    shapes map of string, string
+
+    mutable function insert throws consumer-error; current ref operation, declaration document-value
+        if (this.ids.get.checked; current.identity) != none
+            fail; declaration, 'duplicate HTTP operation ID'
+        this.ids.set; current.identity, true
+        key = current.method + ' ' + current.mounted-path
+        if (this.methods.get.checked; key) != none
+            fail; declaration, 'duplicate HTTP method/path route'
+        this.methods.set; key, true
+        shape = route-shape; current.mounted-path, declaration
+        previous = this.shapes.get.checked; shape
+        if previous != none
+            if previous != current.mounted-path
+                fail; declaration, 'conflicting HTTP path placeholder names'
+        this.shapes.set; shape, current.mounted-path
+
+function generate throws consumer-error; plan ref http-plan, output mutable ref http-output
+    engine = make-code-engine;
+    operations list of operation = list;
+    emitted map of string, bool = map;
+    routes = instance route-index;
+    groups = ref plan.groups
+    routers = ref plan.routers
+    for group-index in (range; 0, groups.length)
+        group = ref groups[group-index]
+        router = ref routers[group.owner]
+        if plan.root != '' and router.handlers.length == 0
+            continue
+        first = operations.length
+        for handler in router.handlers
+            seen list of string = list;
+            for method in (handler.methods.split; '|')
+                method-key; method, handler.declaration
+                for previous in seen
+                    if previous == method
+                        fail; handler.declaration, 'duplicate method in HTTP endpoint method set'
+                seen.append; method
+                current = make-operation; handler, plan, group, (operations.length - first), method
+                routes.insert; current, handler.declaration
+                operations.append; move current
+        if not group.custom-controller and (emitted.get.checked; group.controller-name) == none
+            code = controller-source; engine, group.controller-name, group.owner, operations, first
+            output.add; group.controller-name, move code
+            emitted.set; group.controller-name, true
+    if operations.length == 0
+        fail; plan.declarations, 'HTTP consumer requires at least one annotated endpoint'
+    for cls in plan.models.classes
+        if not (response-model-class; cls)
+            name = 'codec-' + (source-digest; (text; (get; cls, 'identity')))
+            output.add; name, (model-codec-source; engine, cls, plan.models)
+    floating = floating-codecs; engine, plan.models
+    if floating != ''
+        output.add; 'float-codecs', move floating
+    output.add; 'openapi', (openapi-source; engine, operations, plan)
     validation-values map of string, template-value = map;
-    generated = generated + (render-code; engine, 'http/validation-response.trn.tpl', validation-values)
-    for index in (range; 0, mounted-groups.length)
-        mounted = mounted-groups[index]
-        generated = generated + (controller-source; engine, 'annotated-group' + index, mounted.identity, 'route-source' + index, operations)
-        generated = generated + (mount-source; mounted, index)
-    generated = generated + (mount-annotated-source; mounted-groups)
-    return generated
+    validation-values.set; 'imports', (text-value; '')
+    shared = render-code; engine, 'http/preamble.trn.tpl', validation-values
+    output.add; 'validation', (shared + (render-code; engine, 'http/validation-response.trn.tpl', validation-values))
+    if plan.root == ''
+        output.add; 'http-server', (exact-assembly; groups)
+    else
+        output.add; 'http-server', (build-application-source; plan)
 
 function main;
     try
         request = read-request;
-        inputs list of string = list;
-        cache = instance source-cache; request, inputs, request
-        cached = cache.load;
-        if cached != none
-            emit-source; 'http-server', cached
+        output = instance http-output; request
+        if output.replay;
             return
-        generated = generate; request
-        cache.store; generated
-        emit-source; 'http-server', generated
+        plan = read-http-plan; request
+        generate; plan, output
+        output.emit;
     catch consumer-error as error
         emit-error; (error-origin;), error.message
 

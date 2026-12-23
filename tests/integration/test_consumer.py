@@ -66,7 +66,7 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
             f'path = "{os.path.relpath(PACKAGE, directory)}"',
         ]
 
-    def consumer_config(self, name, selections, *adapter_args):
+    def consumer_config(self, name, selections, *adapter_args, namespace=None):
         executable = self.consumer_command()
         config = [f"[consumers.{name}]"]
         if adapter_args:
@@ -76,6 +76,8 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
             ]
         else:
             config.append("command = " + json.dumps(executable))
+            if namespace:
+                config.append("args = " + json.dumps(["--namespace", namespace]))
         config.append("declarations = " + json.dumps([
             item if item.startswith("/") else "/http-annotation-test::" + item
             for item in selections
@@ -342,7 +344,14 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
         self.check("from /streaky/http-server/annotations import route-group\n"
             "@[route-group;]\nclass api uses http-api\n"
             "    @[endpoint; path = '/openapi.json']\n    async function schema string;\n        return 'schema'\n",
-            ["api", "api::schema"], origin="api::schema")
+            ["api", "api::schema"], origin="api::schema",
+            message="/openapi.json is reserved for the generated OpenAPI document")
+
+    def test_exact_route_group_prefix_cannot_capture_parameters(self):
+        self.check("from /streaky/http-server/annotations import route-group\n"
+            "@[route-group; prefix = '/t/{tenant}']\nclass api uses http-api\n"
+            "    @[endpoint; path = '/x']\n    async function value string;\n        return 'ok'\n",
+            ["api", "api::value"], origin="api", message="HTTP route-group prefixes cannot bind path parameters")
 
     def test_conflicting_parameter_transports(self):
         self.check("from /streaky/http-server/annotations import route-group\n"
@@ -473,8 +482,8 @@ from /core/errors import throwable
         for name, annotation, _ in variants:
             group = f"{name}-api"
             namespace = "generated/http-server" if not annotation else f"generated/http-server-{name}"
-            adapter = ("namespace", namespace) if annotation else ()
-            manifest += self.consumer_config(name, [group, f"{group}::value"], *adapter)
+            manifest += self.consumer_config(name, [group, f"{group}::value"],
+                                             namespace=namespace if annotation else None)
             source.append(f"from /{namespace} import mount-annotated as mount-{name}\n")
             controllers.append(
                 "\n" + overview_doc + (annotation + "\n" if annotation else "")
