@@ -246,6 +246,10 @@ class CatalogHttpTests(DemoHttpTestCase):
     def test_api_routes_and_scalar_defaults(self):
         self.assertEqual(self.request("POST", "/api/health")[0], 405)
         self.assertEqual(self.request("GET", "/missing")[0], 404)
+        for method, path in [("GET", "/health"), ("GET", "/search?term=notebook"),
+                             ("POST", "/orders/quote"), ("POST", "/api/quote")]:
+            with self.subTest(method=method, path=path):
+                self.assertEqual(self.request(method, path)[0], 404)
         status, content_type, item = self.request("GET", "/api/items/1")
         self.assertEqual((status, content_type), (200, "application/json"))
         self.assertEqual(item, {"id": 1, "name": "Terrane notebook", "price-cents": 1200, "in-stock": False})

@@ -5,7 +5,7 @@ from /core/collections import list, range
 from /core/documents import document-value, document-map-entries, make-document-string
 from /http-server-consumer/documents import object-value, type-schema
 from /http-server-consumer/formats import named-xml-schema
-from /http-server-consumer/models import model-field-schema
+from /http-server-consumer/models import model-index, model-field-schema
 
 class response-spec
     status string = ''
@@ -67,7 +67,7 @@ function response-specs list of response-spec throws consumer-error; declaration
             specs.append; spec
     return specs
 
-function declared-schema document-value throws consumer-error; spec response-spec, declarations document-value, declaration document-value
+function declared-schema document-value throws consumer-error; spec response-spec, declarations ref model-index, declaration document-value
     schema = object-value; (instance document-map-entries;), declaration
     if spec.kind != '/core/documents::document-value'
         schema = model-field-schema; spec.kind, declarations, declaration
@@ -93,7 +93,7 @@ function response-with-content document-value throws consumer-error; description
     entries.append; 'content', content
     return object-value; entries, origin
 
-function status-response document-value throws consumer-error; spec response-spec, declarations document-value, declaration document-value, head bool
+function status-response document-value throws consumer-error; spec response-spec, declarations ref model-index, declaration document-value, head bool
     description = spec.description
     if description == ''
         description = 'HTTP ' + spec.status + ' response'

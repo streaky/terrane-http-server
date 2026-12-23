@@ -1,8 +1,8 @@
 namespace http-server-demo
 
 from /streaky/http-server/annotations import
-    endpoint, path, query, body, route-group, request-example,
-    response-example, api-documentation
+    endpoint, get, post, put, patch, delete, options, mount, path, route-group,
+    request-example, response-example, api-documentation
 from /streaky/http-server import api
 from /core/collections import list
 
@@ -27,9 +27,13 @@ from /core/collections import list
     supplied request example. See the [demo overview](/about) for the HTML site.
 ]
 @[api-documentation; title = 'Terrane Catalog API', version = '0.1.0']
-@[route-group; prefix = '/api', response-formats = (list; 'json', 'yaml', 'xml'), default-response-format = 'json']
+@[route-group; response-formats = (list; 'json', 'yaml', 'xml'), default-response-format = 'json']
 class catalog-api uses api
     private catalog shared ref catalog-store = create-catalog;
+
+    @[mount; '/orders']
+    function orders orders-api;
+        return instance orders-api; this.catalog
 
     @[doc;
         Check that the catalog service is running.
@@ -43,7 +47,7 @@ class catalog-api uses api
         Accepted representations are JSON (default), YAML, and XML.
         @returns The string "ok", encoded in the negotiated response format.
     ]
-    @[endpoint; method = 'GET', path = '/health', summary = 'Service health']
+    @[get; '/health', summary = 'Service health']
     @[response-example; name = 'healthy', summary = 'Service is ready', value = '"ok"']
     async function health string;
         return 'ok'
@@ -65,9 +69,9 @@ class catalog-api uses api
     @[response-example; name = 'detailed', summary = 'Item with stock details', value = '{"id":1,"name":"Terrane notebook","price-cents":1200,"in-stock":true}']
     async function read-item item-response; (
         @[doc; Catalog identifier of the item to retrieve; the demo starts with items 1 and 2.]
-        @[path;] @[request-example; value = '1'] item-id int,
+        @[request-example; value = '1'] item-id int,
         @[doc; Include stock availability; otherwise in-stock is reported as false.]
-        @[query;] @[request-example; value = 'true'] detailed bool = false,
+        @[request-example; value = 'true'] detailed bool = false,
     )
         item = this.catalog.read; item-id
         if not detailed
@@ -90,39 +94,16 @@ class catalog-api uses api
         See the [demo overview](/about) for the catalog's in-memory lifecycle.
         @returns The search inputs, whether anything matched, and the matching catalog items.
     ]
-    @[endpoint; method = 'GET', path = '/search', summary = 'Search the catalog']
+    @[get; '/search', summary = 'Search the catalog']
     @[response-example; name = 'notebook-match', summary = 'One matching notebook', value = '{"term":"notebook","limit":1,"matches":true,"items":[{"id":1,"name":"Terrane notebook","price-cents":1200,"in-stock":true}]}']
     async function search search-response; (
         @[doc; Case-sensitive text to find within the current item names.]
-        @[query;] @[request-example; value = '"notebook"'] term string,
+        @[request-example; value = '"notebook"'] term string,
         @[doc; Maximum number of results; zero or negative values produce no matches.]
-        @[query;] @[request-example; value = '1'] limit int = 10,
+        @[request-example; value = '1'] limit int = 10,
     )
         results = this.catalog.search; term, limit
         return create-search-response; term, limit, results.length > 0, results
-
-    @[doc;
-        Price a catalog order without persisting it.
-
-        Send a JSON request body with an item identifier and quantity. Request bodies
-        remain JSON regardless of the selected response representation.
-
-        ```console
-        curl -H 'Content-Type: application/json' -H 'Accept: application/xml' \
-          -d '{"item-id":1,"quantity":3}' http://127.0.0.1:3187/api/orders/quote
-        ```
-
-        The XML response is negotiated independently of the JSON input.
-        @returns The item, requested quantity, and total price in cents; no order is saved.
-    ]
-    @[endpoint; method = 'POST', path = '/orders/quote', summary = 'Price a catalog order']
-    @[response-example; name = 'three-notebooks', summary = 'Quote for three notebooks', value = '{"item-id":1,"quantity":3,"total-cents":3600}']
-    async function quote-order quote-output; (
-        @[doc; Item and quantity to price; an omitted quantity retains its default of zero.]
-        @[body;] @[request-example; name = 'three-notebooks', value = '{"item-id":1,"quantity":3}'] order order-input,
-    )
-        item = this.catalog.read; order.item-id
-        return create-quote-output; item.id, order.quantity, order.quantity * item.price-cents
 
     @[doc;
         Replace every editable field of an existing catalog item.
@@ -138,13 +119,13 @@ class catalog-api uses api
 
         @returns The complete stored replacement in the negotiated representation.
     ]
-    @[endpoint; method = 'PUT', path = '/items/{item-id}', summary = 'Replace a catalog item']
+    @[put; '/items/{item-id}', summary = 'Replace a catalog item']
     @[response-example; value = '{"id":2,"name":"Terrane pencil","price-cents":300,"in-stock":true}']
     async function replace-item item-response; (
         @[doc; Identifier of an existing catalog item.]
-        @[path;] @[request-example; value = '2'] item-id int,
+        @[request-example; value = '2'] item-id int,
         @[doc; Complete editable item data; omitted fields reset rather than retain values.]
-        @[body;] @[request-example; value = '{"name":"Terrane pencil","price-cents":300,"in-stock":true}'] replacement item-input,
+        @[request-example; value = '{"name":"Terrane pencil","price-cents":300,"in-stock":true}'] replacement item-input,
     )
         catalog = this.catalog
         return catalog.replace-item; item-id, replacement
@@ -162,13 +143,13 @@ class catalog-api uses api
 
         @returns The complete item after applying the changes.
     ]
-    @[endpoint; method = 'PATCH', path = '/items/{item-id}', summary = 'Update catalog item fields']
+    @[patch; '/items/{item-id}', summary = 'Update catalog item fields']
     @[response-example; value = '{"id":2,"name":"Terrane pencil","price-cents":350,"in-stock":false}']
     async function patch-item item-response; (
         @[doc; Identifier of an existing catalog item.]
-        @[path;] @[request-example; value = '2'] item-id int,
+        @[request-example; value = '2'] item-id int,
         @[doc; Fields to change; missing or null fields keep their previous values.]
-        @[body;] @[request-example; value = '{"price-cents":350,"in-stock":false}'] changes item-patch,
+        @[request-example; value = '{"price-cents":350,"in-stock":false}'] changes item-patch,
     )
         catalog = this.catalog
         return catalog.patch; item-id, changes
@@ -185,10 +166,10 @@ class catalog-api uses api
 
         @returns HTTP 204 with no response body; HTTP 404 if the item does not exist.
     ]
-    @[endpoint; method = 'DELETE', path = '/items/{item-id}', summary = 'Delete a catalog item']
+    @[delete; '/items/{item-id}', summary = 'Delete a catalog item']
     async function delete-item none; (
         @[doc; Identifier of the catalog item to remove.]
-        @[path;] @[request-example; value = '2'] item-id int,
+        @[request-example; value = '2'] item-id int,
     )
         catalog = this.catalog
         catalog.delete; item-id
@@ -205,7 +186,7 @@ class catalog-api uses api
 
         @returns HTTP 204 with Allow: GET, PUT, PATCH, DELETE, HEAD, OPTIONS and no body.
     ]
-    @[endpoint; method = 'OPTIONS', path = '/items/{item-id}', summary = 'Discover catalog item methods']
+    @[options; '/items/{item-id}', summary = 'Discover catalog item methods']
     async function item-options none; (
         @[doc; Item-resource identifier; OPTIONS does not require that this item exists.]
         @[path; name = 'item-id'] @[request-example; value = '2'] _item-id int,
@@ -221,10 +202,10 @@ class catalog-api uses api
         Forwarded client/scheme information is trusted only by the application's proxy policy.
         @returns This request's metadata, or no value outside a routed invocation.
     ]
-    @[endpoint; method = 'GET', path = '/request', summary = 'Inspect request context']
+    @[get; '/request', summary = 'Inspect request context']
     async function request-info request-summary|none; (
         @[doc; Demonstrates per-response status control without throwing an exception.]
-        @[query;] status int = 200,
+        status int = 200,
     )
         request = this.request
         response = this.response
@@ -236,3 +217,32 @@ class catalog-api uses api
                     response.set-header; 'x-request-id', marker
             return summarize-request; request
         return none
+
+class orders-api uses api
+    private catalog shared ref catalog-store
+
+    function construct; catalog shared ref catalog-store
+        this.catalog = catalog
+
+    @[doc;
+        Price a catalog order without persisting it.
+
+        Send a JSON request body with an item identifier and quantity. Request bodies
+        remain JSON regardless of the selected response representation.
+
+        ```console
+        curl -H 'Content-Type: application/json' -H 'Accept: application/xml' \
+          -d '{"item-id":1,"quantity":3}' http://127.0.0.1:3187/api/orders/quote
+        ```
+
+        The XML response is negotiated independently of the JSON input.
+        @returns The item, requested quantity, and total price in cents; no order is saved.
+    ]
+    @[post; '/quote', summary = 'Price a catalog order']
+    @[response-example; name = 'three-notebooks', summary = 'Quote for three notebooks', value = '{"item-id":1,"quantity":3,"total-cents":3600}']
+    async function quote-order quote-output; (
+        @[doc; Item and quantity to price; an omitted quantity retains its default of zero.]
+        @[request-example; name = 'three-notebooks', value = '{"item-id":1,"quantity":3}'] order order-input,
+    )
+        item = this.catalog.read; order.item-id
+        return create-quote-output; item.id, order.quantity, order.quantity * item.price-cents

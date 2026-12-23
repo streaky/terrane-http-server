@@ -5,13 +5,23 @@ rust-toolchain = "pinned"
 [namespaces]
 "streaky/http-server" = "src"
 
-[consumer-tools]
-http = "consumer/package.toml"
-
-# Experimental: same HTTP generator; the compiler selects members from class roots.
-[consumer-tools.http-graph]
+[consumer-tools.http]
 path = "consumer/package.toml"
-selection = "class-graph"
+selection = "annotated"
+root-annotation = "/streaky/http-server/annotations::http-application"
+branch-annotations = ["/streaky/http-server/annotations::mount"]
+member-annotations = [
+    "/streaky/http-server/annotations::endpoint",
+    "/streaky/http-server/annotations::get",
+    "/streaky/http-server/annotations::post",
+    "/streaky/http-server/annotations::put",
+    "/streaky/http-server/annotations::patch",
+    "/streaky/http-server/annotations::delete",
+    "/streaky/http-server/annotations::head",
+    "/streaky/http-server/annotations::options",
+]
+descriptor-annotations = ["/streaky/http-server/annotations::response-schema"]
+opaque-types = ["/core/documents::document-value"]
 
 [rust-dependencies.axum]
 version = "=0.8.9"

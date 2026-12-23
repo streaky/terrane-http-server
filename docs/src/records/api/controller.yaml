@@ -13,12 +13,24 @@ documentation:
   status: complete
   title: "controller"
   title-style: code
-  summary: Framework application mount boundary, distinct from class-bound endpoint authoring.
+  summary: Register local routes at an application mount, with a generated or custom controller.
   tags: [http-server, controller, routing]
   blocks:
     - type: markdown
       markdown: |-
-        HTTP endpoints are authored as instance methods on selected classes using the public `api` trait and endpoint metadata. The framework/application composition mounts selected classes; generated adapters register their handlers through internal routing transport. This page describes the application mount boundary, not HTTP route authoring. See [[http-server.guide.annotations]] and [[http-server.guide.application-routing]].
+        `application.mount` takes a prefix and a `controller`. Its consuming
+        `routes` method receives an empty `routes` value, registers local paths
+        and returns the result. The application applies the prefix once. Most
+        applications use the controller generated for an annotated router;
+        see [[http-server.guide.application-routing]].
+
+        A router marked `custom-controller = true` implements this interface
+        itself. It can, for example, check a token before accepting an upload.
+        No generated adapter attaches request contexts or reads the body for
+        it. Keep per-request credentials off the mounted instance and test
+        dispatch against the published methods and paths. See
+        [[http-server.guide.annotations#consumer-configuration]] for selection
+        and publication rules.
   sections: []
   see-also:
     - http-server.api.application

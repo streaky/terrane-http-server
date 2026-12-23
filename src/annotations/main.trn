@@ -3,6 +3,45 @@ namespace streaky/http-server/annotations
 from /core/annotations import annotation, annotation-target, descriptor
 from /core/collections import list
 
+@[annotation; targets = (list; (instance annotation-target::class;))]
+class http-application
+    openapi string = '/'
+
+@[annotation; targets = (list; (instance annotation-target::callable;))]
+class mount
+    prefix string
+
+# Shorthand annotations share the endpoint options, but not a method override.
+class verb
+    path string
+    summary string = ''
+    description string = ''
+    operation-id string = ''
+    content-type string = 'application/json'
+    tags (list of string)|none = none
+    deprecated bool = false
+
+@[annotation; targets = (list; (instance annotation-target::callable;))]
+class get extends verb
+
+@[annotation; targets = (list; (instance annotation-target::callable;))]
+class post extends verb
+
+@[annotation; targets = (list; (instance annotation-target::callable;))]
+class put extends verb
+
+@[annotation; targets = (list; (instance annotation-target::callable;))]
+class patch extends verb
+
+@[annotation; targets = (list; (instance annotation-target::callable;))]
+class delete extends verb
+
+@[annotation; targets = (list; (instance annotation-target::callable;))]
+class head extends verb
+
+@[annotation; targets = (list; (instance annotation-target::callable;))]
+class options extends verb
+
 @[annotation; targets = (list; (instance annotation-target::callable;)), repeatable = false]
 class endpoint
     path string
@@ -52,6 +91,7 @@ class route-group
     manual bool = false
     response-formats (list of string)|none = none
     default-response-format string = ''
+    custom-controller bool = false
 
 @[annotation; targets = (list; (instance annotation-target::class;)), repeatable = true]
 class static-directory

@@ -13,7 +13,7 @@ documentation:
   status: complete
   title: Annotated endpoints and OpenAPI
   title-style: text
-  summary: Generate typed HTTP adapters and an OpenAPI document from explicitly selected annotated handlers.
+  summary: Generate typed HTTP adapters and OpenAPI from an application router or an exact selection of handlers.
   tags: [http-server, annotations, openapi]
   blocks:
     - type: markdown
@@ -25,8 +25,8 @@ documentation:
         Terrane source through the ordinary package pipeline. No HTTP-specific compiler
         behavior or runtime source reflection is involved.
 
-        Annotated endpoints are instance methods of a selected `route-group` class that
-        declares `uses api`; free functions and static methods are not endpoint handlers.
+        Annotated endpoints are instance methods on an application router or an explicitly
+        selected `route-group`. Free functions and static methods are not endpoint handlers.
         The public `api` trait provides optional `request` and `response` context fields.
         The generated adapter copies the mounted source into a per-request invocation and
         attaches both contexts to that copy. Outside dispatch the fields are `none`; narrow
@@ -49,7 +49,8 @@ documentation:
         Explicit `operation-id` values remain unchanged for single-method endpoints. An
         explicit ID on a multi-method endpoint is rejected because it cannot name each
         generated operation unambiguously. Otherwise each operation gets a unique URL-safe
-        ID derived from the canonical declaration identity and suffixed with its HTTP method,
+        ID derived from the mount chain and handler name (the canonical method identity
+        under exact selection) and suffixed with its HTTP method,
         so documentation viewers can navigate operations without treating namespace
         separators as URL path segments.
         Route-group context validation is structural: public optional `request-context`
@@ -66,19 +67,20 @@ documentation:
       timeout-ms: null
       source: |-
         from /streaky/http-server import api
-        from /streaky/http-server/annotations import endpoint, path, query
+        from /streaky/http-server/annotations import http-application, get
 
+        @[http-application;]
         class catalog-api uses api
             @[doc;
                 Calculate a catalog quantity.
                 @returns The item identifier multiplied by the requested quantity.
             ]
-            @[endpoint; method = 'GET', path = '/items/{item-id}', summary = 'Read an item']
+            @[get; '/items/{item-id}', summary = 'Read an item']
             async function read-item int; (
                 @[doc; Identifier of the catalog item.]
-                @[path;] item-id int,
+                item-id int,
                 @[doc; Number of units, defaulting to one.]
-                @[query;] quantity int = 1,
+                quantity int = 1,
             )
                 return item-id * quantity
       response: null
@@ -129,15 +131,17 @@ documentation:
       markdown: null
   sections:
     - id: consumer-configuration
-      title: Explicit consumer configuration
+      title: Application roots and exact selection
       blocks:
         - type: markdown
           markdown: |-
-            Declare the HTTP consumer tool in the application manifest; Terrane builds it
-            automatically from the package-owned tool export. Select each route-group
-            class, every handler, and each annotated parameter. Parameter identities append
-            `::parameter-name` to the callable identity. Consumer tools are trusted
-            executable code, not a sandbox.
+            Enable the HTTP consumer in the application manifest. Terrane builds the
+            package-owned tool automatically. Consumer tools are trusted executable code,
+            not a sandbox. Omitting `declarations` selects one application-owned
+            `@[http-application;]` class. Dependencies cannot start servers implicitly.
+            If there are several roots, set `root` to one canonical class identity
+            per consumer and give each a distinct output namespace with
+            `args = ["--namespace", "generated/catalog"]`.
         - type: example
           id: consumer-manifest
           title: Manifest for an application beside the HTTP package
@@ -151,6 +155,84 @@ documentation:
 
             [consumers.http]
             tool = "streaky/http-server::http"
+          response: null
+          diagnostic: null
+          markdown: null
+        - type: example
+          id: mounted-application
+          title: Compose routers without listing their handlers
+          language: terrane
+          mode: illustrative
+          target: null
+          timeout-ms: null
+          source: |-
+            from /streaky/http-server import api
+            from /streaky/http-server/annotations import http-application, mount, get
+            from /generated/http-server import build-application
+
+            @[http-application; openapi = '/api']
+            class website uses api
+                @[mount; '/api']
+                function catalog catalog-router;
+                    return instance catalog-router;
+
+            class catalog-router uses api
+                @[get; '/items/{id}']
+                async function read-item int; id int
+                    return id
+
+            async function main;
+                app = build-application; (instance website;)
+                await app.serve;
+          response: null
+          diagnostic: null
+          markdown: |-
+            `build-application` accepts the root instance and returns an ordinary
+            `application`. A mount is a public shared synchronous instance method
+            with no arguments or throws, returning a concrete router class. It runs
+            once per mount during construction, never during discovery or dispatch.
+            The same class can appear at different prefixes. Cycles, duplicate
+            operations and conflicting captures are errors. Use fixed mount prefixes
+            and put path parameters on the handlers.
+
+            A router can add `route-group` options for response negotiation or to
+            hide its own operations with `document = false`. Its prefix and instance
+            come from the mount, so do not set `manual` or a non-root `prefix`.
+            The root publishes documented operations at `/openapi.json` by default;
+            `openapi = '/api'` changes that to `/api/openapi.json`. Hiding operations
+            does not restrict access.
+
+            When the application publishes a document, `build-application` accepts
+            an optional second argument: the complete JSON string to publish instead
+            of the default. For example, add a bearer security scheme to the result
+            of `openapi-json` and pass the updated document at startup. Do not mount
+            a second publisher. Declaring security does not enforce authentication.
+
+            For a transport that must control the wire format or authorise before
+            reading a body, a mounted class can implement [[http-server.api.controller]] and set
+            `custom-controller = true` on its `route-group`. The builder mounts
+            that instance directly, without a generated adapter or `api` fields.
+            Its annotated operations still participate in route checks and OpenAPI.
+            The controller must register the matching local paths and methods,
+            invoke the annotated handlers and enforce its own binding and response
+            policy. The consumer cannot check the body of `routes` against the
+            annotations. Use this option only with application-root selection and
+            at least one annotated endpoint.
+
+            The tool follows annotated methods, their parameters, model fields and
+            response descriptors, not private service objects or unmounted classes.
+            Replace the experimental `http-graph` tool with `http` and a marked root;
+            do not carry over its list of model roots.
+        - type: example
+          id: exact-consumer-manifest
+          title: Select just one method of a route-group instead
+          language: toml
+          mode: illustrative
+          target: null
+          timeout-ms: null
+          source: |-
+            [consumers.http]
+            tool = "streaky/http-server::http"
             declarations = [
               "/catalog::catalog-api",
               "/catalog::catalog-api::read-item",
@@ -159,35 +241,14 @@ documentation:
             ]
           response: null
           diagnostic: null
-          markdown: null
-        - type: example
-          id: graph-consumer-manifest
-          title: Select all parameterless endpoints on a controller and a response model
-          language: toml
-          mode: illustrative
-          target: null
-          timeout-ms: null
-          source: |-
-            [consumers.http]
-            tool = "streaky/http-server::http-graph"
-            declarations = ["/catalog::catalog-api", "/catalog::page"]
-          response: null
-          diagnostic: null
           markdown: |-
-            Use this alternative with the same HTTP dependency. Select the controller and
-            its wire models separately. Neither handler return types nor `response-schema`
-            annotations add roots: explicitly select a model referenced only by an
-            annotation, including a non-200 error body. Fields of selected wire models
-            bring in nested models and field documentation. Use exact selection for
-            handlers with parameters or to select only some endpoints on a controller.
-
-            The compiler traverses controller fields before HTTP filters the result.
-            Contexts and private service objects do not become wire models, but their
-            metadata can still cause a selection error or exceed the consumer request
-            size limit. Use the exact export to avoid traversing unrelated state.
+            A nonempty list keeps exact selection. Name each group, method, parameter,
+            model and any field whose documentation you need. Parameter identities
+            append `::parameter-name` to the callable identity. This mode does not
+            follow mount factories or infer bindings.
         - type: markdown
           markdown: |-
-            Generated mounts install each selected route group at its declared prefix and
+            Under exact selection, generated mounts install each group at its declared prefix and
             apply its `static-directory` declarations. For automatic and manual mounting
             and where to serve OpenAPI, see
             [[http-server.guide.annotations#explicit-route-group-composition]]. OpenAPI
@@ -274,8 +335,8 @@ documentation:
             API information belongs to the single generated OpenAPI document, not separately
             to each route group. At most one selected declaration may carry this annotation;
             multiple owners produce a consumer diagnostic rather than depending on selection
-            order. Remember to include the owning declaration in `[consumers.http]`'s
-            `declarations` list. The catalog demo annotates its already-selected API class.
+            order. Under exact selection, include the owner in `declarations`.
+            The catalog demo annotates its mounted API class.
     - id: response-schemas
       title: Declared response schemas
       blocks:
@@ -293,8 +354,8 @@ documentation:
             media type and format negotiation still follow the endpoint and group.
 
             Use `@[response-model;]` for classes that describe the shape of a document
-            response, rather than serving as typed handler inputs or outputs. Select
-            the class in the consumer manifest. With exact selection, select individual
+            response, rather than serving as typed handler inputs or outputs. Application
+            roots follow the descriptor. With exact selection, select the class and individual
             fields to include their documentation. Public, non-static fields supply the properties, including
             external field names and references to selected models. Lists and string-keyed
             maps can nest recursively, as in `list of list of int` or
@@ -302,10 +363,8 @@ documentation:
             in the documented response even when Terrane would initialize them with a
             default. These schema-only models do not generate JSON codecs.
 
-            With either export, nested class fields use canonical identities, so two
-            nested classes can share a short name. Handler signatures supply only
-            display names: a typed handler result or body must have a unique short name
-            among the selected models. An optional collection is distinct from a
+            Handler parameters, results and nested model fields use canonical type
+            identities, so two classes can share a short name. An optional collection is distinct from a
             collection with optional elements; the latter is not supported.
 
             Repeat `response-schema` with distinct statuses to describe other responses.
@@ -334,8 +393,16 @@ documentation:
             `document-value`. Form fields remain strings rather than guessing numeric or boolean
             types, repeated names become ordered lists, and bracketed names stay literal keys
             rather than inventing a nested-object binding convention.
-            Each parameter has exactly one transport annotation. Path placeholders must match
-            the selected path parameters.
+            With application-root selection, a parameter matching a path placeholder
+            binds that capture; other supported scalar parameters bind queries. A single
+            model on POST, PUT or PATCH binds the JSON body. Explicit `path`, `query`
+            and `body` annotations override inference. Exact selection requires one
+            transport annotation per parameter. Every capture must be bound exactly once.
+            Use `get`, `post`, `put`, `patch`, `delete`, `head` or `options` with the
+            path first for a single method. Use `endpoint` for a method set such as
+            `GET|HEAD`. Do not combine endpoint annotations on one handler.
+            See [[http-server.guide.application-routing#choosing-handler-methods|Choosing between single-method and multi-method handlers]]
+            for when to share a handler and when to split it.
 
             A path parameter is always required. A query parameter without a default is
             required; scalar defaults appear in runtime extraction and OpenAPI.
@@ -371,8 +438,9 @@ documentation:
 
             A route group opts into negotiated automatic responses by explicitly setting
             `response-formats` to a nonempty list drawn from `json`, `yaml`, and `xml`.
-            Omitting it, or setting it to `none`, preserves the legacy JSON-only behavior:
-            `Accept` is ignored and does not cause a 406. An explicitly empty list is
+            A child router without its own format settings inherits those of its parent.
+            Otherwise, absent a policy, JSON-only responses ignore `Accept` and do not
+            cause a 406. An explicitly empty list is
             rejected, not replaced with JSON.
 
             An explicit list enables strict negotiation even if it contains only `json`.
@@ -412,7 +480,7 @@ documentation:
             unsupported names and XML-forbidden control characters fail response construction
             instead of producing malformed XML. Request bodies remain JSON.
 
-            Body and result types may be explicitly selected public Terrane model classes
+            Body and result types may be public Terrane model classes
             with canonical default constructors. The consumer uses their public non-static
             fields to generate typed JSON codecs and object schemas, including nested model
             lists. Unknown fields and mismatched JSON types fail with 422. Missing fields
@@ -434,7 +502,7 @@ documentation:
             describes component schemas; documentation on their public fields describes properties,
             including nested objects, lists, and nullable values. These descriptions
             do not change validation, defaults, or requiredness.
-            Select each field's canonical declaration in the consumer's `declarations` list
+            With exact selection, include each field's canonical identity in `declarations`
             to expose its documentation; selecting the class alone still supplies its type/default
             contracts but not field documentation. Undocumented or unselected fields
             are omitted from OpenAPI descriptions, rather than given placeholder text.
@@ -559,7 +627,7 @@ documentation:
             floating-point codec helpers, and per-field kind checks. The template migration
             covers skeletons and selected branches, not all multiline generated source.
 
-            `consumer/package.toml` explicitly selects these `.trn.tpl` entries for AOT
+            `consumer/package.toml` discovers `**/*.trn.tpl` entries for AOT
             compilation. The HTTP consumer declares the template tool as a dependency;
             Terrane builds nested tools automatically. The installed HTTP consumer contains
             compiled renderers and needs no template directory or runtime template parsing;
@@ -574,8 +642,8 @@ documentation:
             the built-in JSON encoder, not templates.
 
             Template failures become structured consumer diagnostics naming the failing
-            template. When adding an entry, update the consumer manifest's explicit template
-            list and exercise the generated code through the live consumer integration suite.
+            template. When adding an entry, exercise the generated code through the
+            live consumer integration suite.
             Preserve indentation in optional-field and nested-list branches; test absent,
             null, empty, populated, and malformed values rather than matching generated text.
     - id: demo

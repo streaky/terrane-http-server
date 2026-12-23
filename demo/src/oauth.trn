@@ -209,7 +209,7 @@ class oauth-store
                 return issued
         return none
 
-@[route-group; prefix = '/oauth', document = false]
+@[route-group; document = false]
 class demo-oauth-api uses api
     private store shared ref oauth-store = create-oauth-store;
 

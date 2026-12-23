@@ -145,7 +145,7 @@ through the application's normal access policies.
 
 ## Site rendering
 
-Templates live in `templates/home.html`, `templates/about.html`, and `templates/websocket.html`; they use a shared header and footer. The AOT `template` consumer compiles these templates into the binary, so edits to template sources require rebuilding. `.html` rendering escapes values automatically; do not apply a safe filter to untrusted values. Each render uses a fresh context. No template source files or runtime template roots are needed in deployment; only public static assets must accompany the executable.
+Templates live in `templates/`, including the HTML pages, OAuth page, and their shared header and footer. The AOT `template` consumer discovers `*.html` in that directory and compiles them into the binary, so edits to template sources require rebuilding. `.html` rendering escapes values automatically; do not apply a safe filter to untrusted values. Each render uses a fresh context. No template source files or runtime template roots are needed in deployment; only public static assets must accompany the executable.
 
 The demo currently constructs the compiled engine inside each `render-page` call and
 assigns that request's title and heading. This is a simple isolation example, not a
@@ -154,7 +154,7 @@ retain a compiled engine and pass independent context maps to `fetch-context`, a
 HTTP source consumer does. The `/api/health` load baseline does not measure these HTML
 paths or establish their throughput.
 
-Missing model fields retain their Terrane defaults; omitted `quantity` is zero. The codecs do not invent domain constraints such as positive quantities. `src/models.trn` defines the models, `src/api.trn` defines the API class, `src/site.trn` defines pages/static annotations, `src/websocket.trn` defines the echo session, and `src/main.trn` composes and starts the application.
+Missing model fields retain their Terrane defaults; omitted `quantity` is zero. The codecs do not invent domain constraints such as positive quantities. `src/models.trn` defines the models, `src/api.trn` defines the catalog and orders routers, `src/site.trn` defines the application root and pages/static annotations, `src/websocket.trn` defines the echo session, and `src/main.trn` starts the application.
 
 The demo's `@[doc; …]` text supplies its OpenAPI descriptions: parameter documentation describes
 path/query inputs and request bodies, model documentation describes object schemas, and field
@@ -193,7 +193,9 @@ documents media-specific examples according to the [rich-text formatting](https:
 and [Media Type Object](https://spec.openapis.org/oas/v3.1.0.html#media-type-object)
 contracts.
 
-The explicit `[consumers.http]` manifest selects every model class and field, route group, API/site class, endpoint method, and annotated parameter. The demo also configures the `template` consumer through its declared tool. `mount-annotated` mounts the selected classes, and the `catalog-api` group prefix is `/api`; OpenAPI is at `/api/openapi.json` and its schema paths include that prefix. The `site` group disables OpenAPI documentation for its HTML methods. It serves `public/docs` at `/docs` and `public/assets` at `/assets`, relative to the process working directory. Run the demo with `demo` as cwd (the Docker image uses `/app`) so these paths resolve correctly. Generated files and consumer executables live beneath `.trn` and must not be edited by hand.
+The `[consumers.http]` manifest enables the HTTP tool without a declaration list. It discovers the `@[http-application;]` root and follows its mounts, annotated handlers, and their models. The `site` root mounts `catalog-api` at `/api` and the OAuth router at `/oauth`; the catalog mounts the orders router at `/orders`, passing it the same shared store. The quote handler's local `/quote` path is therefore `/api/orders/quote`, and it inherits the catalog's response formats. Short method annotations and handler signatures supply ordinary path, query, and body bindings; the explicit path alias and OAuth body formats illustrate when annotations are still useful. `main` passes a site instance to generated `build-application` and registers the WebSocket separately. OpenAPI is at `/api/openapi.json`; site and OAuth handlers are excluded from it.
+
+The site serves `public/docs` at `/docs` and `public/assets` at `/assets`, relative to the process working directory. Run the demo with `demo` as cwd (the Docker image uses `/app`) so these paths resolve correctly. Generated files and consumer executables live beneath `.trn` and must not be edited by hand.
 
 The runtime uses Debian Trixie: the locally prebuilt binary requires glibc 2.38 or newer, which Debian Bookworm does not provide. Build the binary for the container's Linux architecture.
 
@@ -210,7 +212,7 @@ python -Bu packages/http-server/tests/integration/test_class_graph.py -v
 "${TERRANE:-terrane}" test packages/http-server
 ```
 
-The HTTP suite starts the real built application from an isolated directory containing only copied public assets, with no template sources. It checks typed bodies and outputs, defaults, templated HTML pages, static documentation and assets, and the mounted OpenAPI schema. The consumer suite checks malformed declarations through the real compiler/consumer pipeline, plus throwing handlers returning success or HTTP 500 without taking down the server.
+The HTTP suite starts the real built application from an isolated directory containing only copied public assets, with no template sources. It checks inferred inputs and defaults, templated pages, static assets, mounted schema paths and examples, and that catalog mutations are visible to the nested orders router. The consumer suite checks malformed declarations through the real compiler/consumer pipeline, plus throwing handlers returning success or HTTP 500 without taking down the server.
 Set `TERRANE_CONSUMER_COMPILER_TIMEOUT` to override the consumer suite's per-compiler-call deadline in seconds (default: 1200).
 Run the consumer and graph suites **sequentially**. They share a compiler and
 native build caches; running them concurrently also makes timings hard to interpret.

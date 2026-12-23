@@ -66,26 +66,26 @@ documentation:
 
                 [consumers.http]
                 tool = "streaky/http-server::http"
-                declarations = [
-                  "/hello-http::site-api",
-                  "/hello-http::site-api::home",
-                  "/hello-http::site-api::about",
-                ]
             - path: src/site.trn
               language: terrane
               source: |-
                 namespace hello-http
 
                 from /streaky/http-server import api
-                from /streaky/http-server/annotations import route-group, endpoint
+                from /streaky/http-server/annotations import http-application, mount, endpoint, get
 
-                @[route-group; prefix = '/site', manual = true]
+                @[http-application;]
+                class website uses api
+                    @[mount; '/site']
+                    function pages site-api;
+                        return instance site-api;
+
                 class site-api uses api
                     @[endpoint; method = 'GET|HEAD', path = '/']
                     async function home string;
                         return 'Hello from http-server!'
 
-                    @[endpoint; method = 'GET', path = '/about']
+                    @[get; '/about']
                     async function about string;
                         return 'A Terrane application with text and static routes.'
             - path: src/main.trn
@@ -93,13 +93,11 @@ documentation:
               source: |-
                 namespace hello-http
 
-                from /streaky/http-server import create-application
-                from /generated/http-server import mount-site-api
+                from /generated/http-server import build-application
                 from /core/errors import throwable
 
                 async function main none throws throwable;
-                    app = create-application;
-                    app = mount-site-api; move app, (instance site-api;)
+                    app = build-application; (instance website;)
                     app = app.static-directory; '/static', 'public'
                     await app.serve;
                     return none
@@ -120,14 +118,13 @@ documentation:
       blocks:
         - type: markdown
           markdown: |-
-            `site-api` declares `uses api`; its HTTP methods carry `endpoint`
-            metadata inside a `route-group`. The consumer generates route
-            adapters from the selected declarations, so there is no `controller`
-            implementation or manual routes builder. `GET|HEAD` on `home`
-            registers both methods on the group-relative `/`; HEAD suppresses the body. The `about`
-            method is GET-only. The `manual` group generates `mount-site-api`, so
-            the application supplies the instance. The declared `/site` prefix places
-            its endpoints at `/site` and `/site/about`. Static content is mounted separately.
+            The tool starts at `website`. It follows `pages` to `site-api` using
+            the method's return type. `build-application` calls the factory once
+            and mounts the instance at `/site`. `GET|HEAD` on `home` serves `/site`;
+            HEAD suppresses the body. The `get` shorthand on `about` serves
+            `/site/about`. Both classes use `api` for request-local contexts.
+            Add another annotated method without editing the manifest or startup
+            code. Static content is mounted separately.
       sections: []
     - id: run-and-request
       title: Run the server and make requests

@@ -19,7 +19,7 @@ public function openapi-json string;
 private function mounted-openapi-json string; _app ref application
     return openapi-json;
 {% endif %}
-{% if data.has-automatic-schema %}private function automatic-openapi-json string;
+{% if data.has-automatic-schema %}function automatic-openapi-json string;
 {% if data.has-paths %}    return render-openapi; {{ data.automatic-arguments }}
 {% else %}    return openapi-json;
 {% endif %}

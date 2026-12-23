@@ -132,8 +132,9 @@ documentation:
         instead of calling these methods directly:
 
         - `mount-documented(prefix: string, handler-controller: controller, identity: string) -> application`
-          mounts the generated controller and records its canonical route-group declaration
-          identity. This is not a URL prefix or a validated name. Generated mounts supply the
+          mounts a [[http-server.api.controller]] and records its identity: the mount chain
+          for a rooted application or the class identity for exact selection. This is not a
+          URL prefix or a validated name. Generated mounts supply the
           matching identity; a caller-supplied identity could misrepresent the mounted routes.
         - `has-documented-mount(identity: string) -> bool` checks that recorded identity
           without consuming the application.
