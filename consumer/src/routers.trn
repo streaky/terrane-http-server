@@ -37,6 +37,9 @@ class router-definition
     handlers list of handler-contract
     factories list of router-factory
 
+    function needs-instance bool;
+        return this.handlers.length > 0 or this.factories.length > 0
+
 class mounted-group
     owner string
     identity string
@@ -59,6 +62,8 @@ class http-plan
     groups list of mounted-group
     root string = ''
     openapi string = '/'
+    # Empty unless a reachable handler makes the application publish a document.
+    document-path string = ''
 
     function construct; declarations document-value
         this.declarations = move declarations
@@ -71,12 +76,12 @@ class http-plan
         fail; parent, ('handler parameter ' + (source-quote; wanted) + ' must have exactly one selected declaration record')
         return make-document-none;
 
-function route-prefix string throws consumer-error; prefix string, declaration document-value
+function route-prefix string throws consumer-error; prefix string, declaration document-value, owner string
     route-shape; prefix, declaration
     if prefix != '/' and (prefix.contains.end; '/')
-        fail; declaration, 'HTTP route-group prefix must not have a trailing slash'
+        fail; declaration, ('HTTP ' + owner + ' prefix must not have a trailing slash')
     if prefix.contains; '{'
-        fail; declaration, 'HTTP mount prefixes cannot bind path parameters'
+        fail; declaration, ('HTTP ' + owner + ' prefixes cannot bind path parameters')
     return prefix
 
 function compose-path string; parent string, path string
@@ -116,7 +121,7 @@ private function factory-for router-factory throws consumer-error; declaration d
     result = get; signature, 'result_shape'
     if (text; (get; result, 'kind')) != 'class'
         fail; declaration, 'HTTP mount must return a concrete router class'
-    prefix = route-prefix; (metadata-string; metadata, 'prefix', declaration), declaration
+    prefix = route-prefix; (metadata-string; metadata, 'prefix', declaration), declaration, 'mount'
     return instance router-factory; declaration, name, prefix, (text; (get; result, 'identity'))
 
 private function describe-group mounted-group throws consumer-error; router ref router-definition, parent mounted-group|none, factory router-factory|none, rooted bool
@@ -126,7 +131,7 @@ private function describe-group mounted-group throws consumer-error; router ref 
     group.owner = text; (get; declaration, 'identity')
     group.identity = group.owner
     if options.kind != 'none'
-        group.prefix = route-prefix; (metadata-string; options, 'prefix', declaration), declaration
+        group.prefix = route-prefix; (metadata-string; options, 'prefix', declaration), declaration, 'route-group'
         group.manual = truth; (scalar; (get; options, 'manual'))
         group.documented = truth; (scalar; (get; options, 'document'))
         group.custom-controller = truth; (scalar; (get; options, 'custom-controller'))
@@ -149,6 +154,9 @@ private function describe-group mounted-group throws consumer-error; router ref 
     if router.handlers.length > 0 and not group.custom-controller
         validate-api-source; declaration
     group.static-source = static-directory-source; declaration, group.prefix
+    if factory != none
+        if not (router.needs-instance;) and group.static-source == ''
+            fail; factory.declaration, ('HTTP mount target ' + group.owner + ' has no annotated endpoints, mounts or static directories')
     key = group.owner + ':' + (format-list-source; group.policy) + ':' + group.policy.default-format
     if group.policy.negotiated
         key = key + ':negotiated'
@@ -165,6 +173,8 @@ private function mount-tree; plan mutable ref http-plan
     while cursor < plan.groups.length
         parent = plan.groups[cursor]
         definition = ref routers[parent.owner]
+        if plan.document-path == '' and parent.documented and definition.handlers.length > 0
+            plan.document-path = compose-path; plan.openapi, '/openapi.json'
         for factory in definition.factories
             ancestor = cursor
             while ancestor >= 0
@@ -253,7 +263,7 @@ function read-http-plan http-plan throws consumer-error; request document-value
             continue
         if identity == plan.root
             application = annotation-payload; cls, 'http-application', annotation-namespace
-            plan.openapi = route-prefix; (metadata-string; application, 'openapi', cls), cls
+            plan.openapi = route-prefix; (metadata-string; application, 'openapi', cls), cls, 'OpenAPI'
         if (plan.routers.get.checked; identity) == none
             plan.routers.set; identity, (instance router-definition;)
         definition = mutable ref plan.routers[identity]
@@ -280,8 +290,12 @@ function build-application-source string throws consumer-error; plan ref http-pl
     # Construct children before transferring any parent to its controller.
     for index in (range; 1, groups.length)
         group = ref groups[index]
-        code = code + '    source' + index + ' = source' + group.parent + '.' + group.factory + ";\n"
-    publish bool = false
+        router = ref routers[group.owner]
+        # Static-only leaves still run their factory, but need no controller state.
+        binding = ''
+        if router.needs-instance;
+            binding = 'source' + index + ' = '
+        code = code + '    ' + binding + 'source' + group.parent + '.' + group.factory + ";\n"
     for index in (range; 0, groups.length)
         group = ref groups[index]
         router = ref routers[group.owner]
@@ -291,12 +305,11 @@ function build-application-source string throws consumer-error; plan ref http-pl
             if not group.custom-controller
                 adapter = ', (instance ' + group.controller-name + '; move source' + index + ')'
             if group.documented
-                publish = true
                 code = code + '    app = app.mount-documented; ' + prefix + adapter + ', ' + (source-quote; group.identity) + "\n"
             else
                 code = code + '    app = app.mount; ' + prefix + adapter + "\n"
         code = code + group.static-source
-    if publish
+    if plan.document-path != ''
         signature = signature + ', schema string|none = none'
         mount = 'app = app.mount-openapi; ' + (source-quote; plan.openapi)
         code = code + "    if schema != none\n        " + mount + ", move schema\n    else\n        " + mount + ", (openapi-json;)\n"

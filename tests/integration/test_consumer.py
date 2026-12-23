@@ -344,7 +344,14 @@ class ConsumerDiagnosticsTests(unittest.TestCase):
         self.check("from /streaky/http-server/annotations import route-group\n"
             "@[route-group;]\nclass api uses http-api\n"
             "    @[endpoint; path = '/openapi.json']\n    async function schema string;\n        return 'schema'\n",
-            ["api", "api::schema"], origin="api::schema")
+            ["api", "api::schema"], origin="api::schema",
+            message="/openapi.json is reserved for the generated OpenAPI document")
+
+    def test_exact_route_group_prefix_cannot_capture_parameters(self):
+        self.check("from /streaky/http-server/annotations import route-group\n"
+            "@[route-group; prefix = '/t/{tenant}']\nclass api uses http-api\n"
+            "    @[endpoint; path = '/x']\n    async function value string;\n        return 'ok'\n",
+            ["api", "api::value"], origin="api", message="HTTP route-group prefixes cannot bind path parameters")
 
     def test_conflicting_parameter_transports(self):
         self.check("from /streaky/http-server/annotations import route-group\n"

@@ -191,16 +191,22 @@ documentation:
             `application`. A mount is a public shared synchronous instance method
             with no arguments or throws, returning a concrete router class. It runs
             once per mount during construction, never during discovery or dispatch.
+            Each mounted class must declare at least one annotated endpoint, mount
+            or `static-directory`. A router may just group other routers or serve
+            static files, but the application as a whole needs an annotated endpoint.
             The same class can appear at different prefixes. Cycles, duplicate
-            operations and conflicting captures are errors. Use fixed mount prefixes
-            and put path parameters on the handlers.
+            operations and conflicting captures are errors.
 
             A router can add `route-group` options for response negotiation or to
             hide its own operations with `document = false`. Its prefix and instance
             come from the mount, so do not set `manual` or a non-root `prefix`.
-            The root publishes documented operations at `/openapi.json` by default;
-            `openapi = '/api'` changes that to `/api/openapi.json`. Hiding operations
-            does not restrict access.
+            If at least one endpoint is documented, the root publishes a single
+            document at `/openapi.json` by default; `openapi = '/api'` changes that
+            to `/api/openapi.json`. Only that final path is reserved, even for hidden
+            handlers. For example, a router mounted at `/vendor` can serve its own
+            `/openapi.json` when the application publishes at `/api/openapi.json`.
+            If all endpoints are hidden, no path is reserved and no document is
+            published. Hiding operations does not restrict access.
 
             When the application publishes a document, `build-application` accepts
             an optional second argument: the complete JSON string to publish instead
@@ -223,6 +229,19 @@ documentation:
             response descriptors, not private service objects or unmounted classes.
             Replace the experimental `http-graph` tool with `http` and a marked root;
             do not carry over its list of model roots.
+
+            When upgrading, use fixed prefixes for both `mount` and `route-group`.
+            Exact selection used to accept captures in a group prefix without
+            declaring them in OpenAPI. Move each capture onto the handler path
+            and bind it there. For example, change a group prefix of `/t/{tenant}`
+            and a handler path of `/x` to `/t` and `/{tenant}/x`, respectively.
+
+            Switching from exact selection to a mounted router changes default
+            operation IDs: the mount chain replaces the handler's class identity.
+            This can rename methods in generated clients. To keep an existing ID,
+            set `operation-id` explicitly on a single-method handler mounted once.
+            Leave it unset on a router mounted more than once: the same explicit
+            ID at two mounts would collide.
         - type: example
           id: exact-consumer-manifest
           title: Select just one method of a route-group instead
@@ -314,11 +333,16 @@ documentation:
       blocks:
         - type: markdown
           markdown: |-
-            Place `api-documentation` on one selected class or callable, such as the API's
-            route-group class or application entry function. Its `title` and `version` set
-            OpenAPI `info.title` and `info.version`, which documentation viewers display as
-            the API name and version. This is the application's API version, not the
-            OpenAPI specification version.
+            Place `api-documentation` on one selected class or callable. With an
+            application root, use the root class or a mounted router, not `main`:
+            discovery does not select the entry function, so its annotation has
+            no effect. With exact selection you can use `main` if you include it
+            in `declarations`.
+
+            The annotation's `title` and `version` set OpenAPI `info.title` and
+            `info.version`, which documentation viewers display as the API name
+            and version. This is the application's API version, not the OpenAPI
+            specification version.
 
             The annotated declaration's `@[doc; …]` documentation becomes
             `info.description`, providing the overview page's content. It supports the same
@@ -335,8 +359,7 @@ documentation:
             API information belongs to the single generated OpenAPI document, not separately
             to each route group. At most one selected declaration may carry this annotation;
             multiple owners produce a consumer diagnostic rather than depending on selection
-            order. Under exact selection, include the owner in `declarations`.
-            The catalog demo annotates its mounted API class.
+            order. The catalog demo annotates its mounted API class.
     - id: response-schemas
       title: Declared response schemas
       blocks:
@@ -534,9 +557,11 @@ documentation:
             for specification details.
 
             The consumer rejects unsupported signatures, contradictory parameter metadata,
-            duplicate registrations and operation IDs, invalid methods or paths, and the
-            reserved group-relative `/openapi.json` route. Declaration documentation provides a
-            description when explicit metadata does not provide one. Endpoints support
+            duplicate registrations and operation IDs, and invalid methods or paths.
+            Exact selection reserves `/openapi.json` within every group. Application
+            roots check the final mounted path against the published document instead.
+            Declaration documentation provides a description when explicit metadata
+            does not provide one. Endpoints support
             `GET` and `HEAD`; GET may also be served for HEAD by the framework, while
             explicit HEAD registration overrides it. HEAD suppresses the body but preserves
             representation headers. Metadata-only HEAD handlers can set a known content

@@ -231,7 +231,7 @@ function model-codec-source string throws consumer-error; engine ref template-en
     return generated + "\n" + (codec-for; engine, cls, declarations)
 
 # Decimal document text needs the standard finite binary-float parser, not numeric coercion.
-function floating-codecs string throws consumer-error; declarations ref model-index
+function floating-codecs string throws consumer-error; engine ref template-engine, declarations ref model-index
     generated string = ''
     for precision in (list; '32', '64')
         needed bool = false
@@ -249,8 +249,9 @@ function floating-codecs string throws consumer-error; declarations ref model-in
         if needed
             if generated == ''
                 generated = "from /core/documents import document-value\nfrom /core/documents/json import parse-json, default-json-options\nfrom /core/errors import coercion-error\n\n"
-            generated = generated + 'class parsed-model-float' + precision + "\n    value float" + precision + " = 0.0\n    failed bool = true\n\nfunction parse-model-float" + precision + ' float' + precision + " throws coercion-error; text string\n    parsed parsed-model-float" + precision + " = rust\n        match text.parse::<f" + precision + ">() {{\n            Ok(value) if value.is_finite() => ParsedModelFloat" + precision + " {{ value, failed: false }},\n            _ => ParsedModelFloat" + precision + " {{ value: 0.0, failed: true }},\n        }}\n    if parsed.failed\n        throw coercion-error\n    return parsed.value\n\n"
-            generated = generated + 'function encode-model-float' + precision + ' document-value; value float' + precision + "\n    return (parse-json; ('' + value), (default-json-options;)).value\n\n"
+            values map of string, template-value = map;
+            values.set; 'precision', (text-value; precision)
+            generated = generated + (render-code; engine, 'models/float-codec.trn.tpl', move values)
     return generated
 
 function model-encoder string throws consumer-error; kind string, declarations ref model-index

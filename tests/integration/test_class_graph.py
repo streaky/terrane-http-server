@@ -125,7 +125,7 @@ class RouterSelection(unittest.TestCase):
         write_input(root / 'archive/model.trn', 'namespace archive\npublic class item\n    year int = 2020\n')
         return root
 
-    def manifest(self, root, declarations=None, selected_root=None):
+    def manifest(self, root, declarations=None, selected_root=None, *, extra_consumers=''):
         selection = ''
         if declarations is not None:
             names = [name if name.startswith('/') else '/router-test::' + name for name in declarations]
@@ -141,15 +141,16 @@ archive = "archive"
 path = {json.dumps(os.path.relpath(PACKAGE, root))}
 [consumers.http]
 tool = "streaky/http-server::http"
-{selection}''')
+{selection}{extra_consumers}''')
 
     def compile(self, root, action, label):
         return run_compiler([COMPILER, action, str(root)], label=label, cwd=root,
                             capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
 
-    def responses(self, built, requests):
+    def responses(self, built, requests, *arguments, cwd=None):
         self.assertEqual(built.returncode, 0, built.stderr[-6000:])
-        server = subprocess.Popen([built.stdout.strip().splitlines()[-1]], stdout=subprocess.PIPE, text=True)
+        server = subprocess.Popen([built.stdout.strip().splitlines()[-1], *arguments],
+                                  stdout=subprocess.PIPE, text=True, cwd=cwd)
         try:
             self.assertTrue(select.select([server.stdout], [], [], 10)[0], 'missing listener address')
             host, port = server.stdout.readline().strip().rsplit(':', 1)
@@ -168,12 +169,18 @@ tool = "streaky/http-server::http"
             server.kill()
             server.communicate(timeout=5)
 
-    def reject(self, root, source, message):
+    def reject(self, root, source, message, *, origin=None):
         write_input(root / 'src/main.trn', source)
         result = self.compile(root, 'check', message)
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn(message, result.stderr)
-        self.assertRegex(result.stderr, re.escape(str(root / 'src/main.trn')) + r':\d+:\d+:')
+        position = r'\d+:\d+'
+        if origin is not None:
+            offset = source.index(origin)
+            line = source.count('\n', 0, offset) + 1
+            column = offset - source.rfind('\n', 0, offset)
+            position = f'{line}:{column}'
+        filename = re.escape(str(root / 'src/main.trn'))
+        self.assertRegex(result.stderr, rf'(?m)^{filename}:{position}: error\[S2061\]:[^\n]*{re.escape(message)}')
 
     def test_rooted_routes_exact_parity_and_warm_membership(self):
         root = self.workspace()
@@ -227,6 +234,161 @@ tool = "streaky/http-server::http"
         self.assertEqual(removed[0][0], 404)
         self.assertNotIn('/api/a/new', removed[1][1]['paths'])
         self.assertNotIn('/api/b/new', removed[1][1]['paths'])
+
+    def test_two_roots_share_float_models_across_namespaces(self):
+        root = self.workspace()
+        self.manifest(root, selected_root='/router-test::weather', extra_consumers='''
+[consumers.lab]
+tool = "streaky/http-server::http"
+root = "/router-test::lab"
+args = ["--namespace", "generated/lab"]
+''')
+        write_input(root / 'src/main.trn', IMPORTS + '''from /core/process import arguments
+from /streaky/http-server import application
+from /generated/http-server import build-application as build-weather
+from /generated/lab import build-application as build-lab
+
+public class measurement
+    reading float
+    tolerance float32
+
+@[http-application;]
+class weather uses api
+    @[post; '/weather']
+    async function record measurement; incoming measurement
+        return incoming
+
+@[http-application;]
+class lab uses api
+    @[post; '/lab']
+    async function record measurement; incoming measurement
+        return incoming
+
+function selected-application application;
+    supplied = arguments;
+    if supplied[0].text == 'lab'
+        return build-lab; (instance lab;)
+    return build-weather; (instance weather;)
+
+async function main throws throwable;
+    app = selected-application;
+    listener = await listen-tcp; '127.0.0.1:0'
+    print; listener.local-address
+    await app.serve-listener; move listener
+
+main
+''')
+        built = self.compile(root, 'build', 'two generated float codec namespaces')
+        data = {'reading': 123456789.125, 'tolerance': 0.25}
+        for name in ('weather', 'lab'):
+            with self.subTest(root=name):
+                path = '/' + name
+                result, overflow, schema = self.responses(built, [
+                    ('POST', path, json.dumps(data)), ('POST', path, '{"tolerance":1e40}'),
+                    ('GET', '/openapi.json', None)], name)
+                self.assertEqual(result, (200, data))
+                self.assertEqual(overflow[0], 422)
+                self.assertEqual(set(schema[1]['paths']), {path})
+
+    def test_handler_models_with_the_same_short_name(self):
+        root = self.workspace()
+        self.manifest(root)
+        source = AUTO.replace(HANDLERS, '''    @[post; '/current']
+    async function current item; incoming item
+        return incoming
+
+    @[post; '/archived']
+    async function archived archived-item; incoming archived-item
+        return incoming
+''')
+        write_input(root / 'src/main.trn', source)
+        current, archived, schema = self.responses(self.compile(root, 'build', 'qualified handler models'), [
+            ('POST', '/api/a/current', '{"name":"new"}'), ('POST', '/api/a/archived', '{"year":1995}'),
+            ('GET', '/api/openapi.json', None)])
+        self.assertEqual(current, (200, {'name': 'new'}))
+        self.assertEqual(archived, (200, {'year': 1995}))
+        for path, field in [('current', 'name'), ('archived', 'year')]:
+            operation = schema[1]['paths']['/api/a/' + path]['post']
+            for body in (operation['requestBody'], operation['responses']['200']):
+                ref = body['content']['application/json']['schema']['$ref']
+                model = schema[1]['components']['schemas'][ref.split('/')[-1]]
+                self.assertEqual(set(model['properties']), {field})
+
+    def test_optional_collection_elements_rejected_at_field(self):
+        root = self.workspace()
+        self.manifest(root)
+        for shape, reason in [('list of (archived-item|none)', 'list elements cannot be optional'),
+                              ('map of string, (string|none)', 'map values cannot be optional')]:
+            with self.subTest(shape=shape):
+                source = AUTO.replace('(map of string, archived-item)|none = none', shape)
+                self.reject(root, source, 'unsupported model field type: ' + reason, origin='details ')
+
+    def test_openapi_path_depends_on_the_published_document(self):
+        root = self.workspace()
+        self.manifest(root)
+        (root / 'public').mkdir(exist_ok=True)
+        write_input(root / 'public/version.json', '{"version": 3}')
+        source = IMPORTS + '''from /generated/http-server import build-application
+from /streaky/http-server/annotations import api-documentation, static-directory
+
+@[http-application; openapi = '/api']
+class website
+    @[mount; '/']
+    function routes gateway;
+        return instance gateway;
+
+class gateway
+    @[mount; '/vendor']
+    function vendor partner;
+        return instance partner;
+
+    @[mount; '/assets']
+    function files resources;
+        return instance resources;
+
+@[static-directory; path = '/data', directory = 'public']
+class resources
+
+@[api-documentation; title = 'Vendor API']
+class partner uses api
+    @[get; '/openapi.json']
+    async function schema string;
+        return 'vendor'
+
+async function main throws throwable;
+    app = build-application; (instance website;)
+    listener = await listen-tcp; '127.0.0.1:0'
+    print; listener.local-address
+    await app.serve-listener; move listener
+
+main
+'''
+        write_input(root / 'src/main.trn', source)
+        built = self.compile(root, 'build', 'independent vendor and application documents')
+        vendor, published, static = self.responses(built, [
+            ('GET', '/vendor/openapi.json', None), ('GET', '/api/openapi.json', None),
+            ('GET', '/assets/data/version.json', None)], cwd=root)
+        self.assertEqual(vendor, (200, 'vendor'))
+        self.assertEqual(published[1]['info']['title'], 'Vendor API')
+        self.assertEqual(set(published[1]['paths']), {'/vendor/openapi.json'})
+        self.assertEqual(static, (200, {'version': 3}))
+        self.assertNotRegex(built.stderr, r'http-server\.trn:\d+:\d+: warning\[W4001\]')
+
+        conflict = source.replace("@[mount; '/vendor']", "@[mount; '/api']")
+        message = 'HTTP route conflicts with the application OpenAPI document'
+        self.reject(root, conflict, message, origin='schema string;')
+        hidden = conflict.replace('class partner uses api', '@[route-group; document = false]\nclass partner uses api')
+        write_input(root / 'src/main.trn', hidden)
+        result = self.responses(self.compile(root, 'build', 'no documented endpoints'),
+                                [('GET', '/api/openapi.json', None)], cwd=root)
+        self.assertEqual(result, [(200, 'vendor')])
+        mixed = hidden.replace('class website\n', '''class website uses api
+    @[get; '/status']
+    async function status int;
+        return 1
+
+''')
+        self.reject(root, mixed, message, origin='schema string;')
 
     def test_custom_transport_and_schema_share_one_mount(self):
         root = self.workspace()
@@ -282,6 +444,11 @@ main
         cases = [
             ("    @[mount; '/loop']\n    function loop website;\n        return instance website;\n",
              'HTTP mount cycle'),
+            ("    @[mount; '/t/{tenant}']\n    function captured child;\n        return instance child;\n\n"
+             "class child uses api\n    @[get; '/x']\n    async function index string;\n        return 'ok'\n",
+             'HTTP mount prefixes cannot bind path parameters'),
+            ("    @[get; '/item']\n    @[post; '/item']\n    async function item string;\n        return 'ok'\n",
+             'HTTP handler requires exactly one endpoint annotation'),
             ("    @[mount; '/same']\n    function first child;\n        return instance child;\n\n"
              "    @[mount; '/same']\n    function second child;\n        return instance child;\n\n"
              "class child uses api\n    @[get; '/item']\n    async function item string;\n        return 'ok'\n",
@@ -298,6 +465,18 @@ main
         for source, message in cases:
             with self.subTest(message=message):
                 self.reject(root, prefix + source + '\nfunction main int;\n    return 0\n', message)
+
+    def test_empty_mount_rejected_at_factory_even_with_other_routes(self):
+        root = self.workspace()
+        self.manifest(root)
+        source = AUTO.replace('class website uses api\n', '''class website uses api
+    @[mount; '/empty']
+    function forgotten private-service;
+        return instance private-service;
+
+''')
+        self.reject(root, source, 'HTTP mount target /router-test::private-service has no annotated endpoints',
+                    origin='forgotten private-service;')
 
     def test_default_schema_and_explicit_root_selection(self):
         root = self.workspace()

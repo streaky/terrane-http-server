@@ -163,7 +163,11 @@ function make-operation operation throws consumer-error; handler ref handler-con
     path = metadata-string; metadata, 'path', declaration
     method-key; method, declaration
     route-shape; path, declaration
-    if path == '/openapi.json'
+    mounted-path = compose-path; group.prefix, path
+    if inferred
+        if mounted-path == plan.document-path
+            fail; declaration, 'HTTP route conflicts with the application OpenAPI document'
+    else if path == '/openapi.json'
         fail; declaration, '/openapi.json is reserved for the generated OpenAPI document'
     signature = get; declaration, 'signature'
     identity = text; (get; declaration, 'identity')
@@ -535,9 +539,6 @@ function make-operation operation throws consumer-error; handler ref handler-con
         adapter = adapter + "        if result != none\n    " + indented + "\n        else\n            return encoded-response; 204, '', ''\n"
     else
         adapter = adapter + encoded
-    mounted-path = compose-path; group.prefix, path
-    if inferred and mounted-path == (compose-path; plan.openapi, '/openapi.json')
-        fail; declaration, 'HTTP route conflicts with the application OpenAPI document'
     return instance operation; path, method, operation-id, schema, adapter, owner, mounted-path, group.documented, negotiated
 
 
@@ -752,7 +753,7 @@ function generate throws consumer-error; plan ref http-plan, output mutable ref 
         if not (response-model-class; cls)
             name = 'codec-' + (source-digest; (text; (get; cls, 'identity')))
             output.add; name, (model-codec-source; engine, cls, plan.models)
-    floating = floating-codecs; plan.models
+    floating = floating-codecs; engine, plan.models
     if floating != ''
         output.add; 'float-codecs', move floating
     output.add; 'openapi', (openapi-source; engine, operations, plan)
