@@ -91,9 +91,11 @@ documentation:
 
             `GET|HEAD` is a natural pair: the `home` handler above supplies the
             same representation metadata for both, but HEAD sends no body.
-            For an unsupported method, the generated controller returns 405 and
-            lists each supported method once in `Allow`, including HEAD even
-            when you provide a separate HEAD handler for the same path.
+            When a method is not supported, the server returns 405 with each
+            supported method listed once in `Allow`. GET includes HEAD by
+            default. An explicit HEAD handler takes precedence without adding
+            a second HEAD token, even when the two handlers come from separate
+            controller mounts or `application.route` calls.
 
             `GET|POST` can also make sense when two clients use different methods
             for the same read-only lookup. Here both clients send `quantity` in

@@ -1,16 +1,15 @@
 namespace streaky/http-server
 
-from /deps/axum import Router as native-router, serve as native-serve
+from /deps/axum import Router as native-router
 from /deps/axum-core/extract import Request as native-request
 from /deps/axum-core/response import Response as native-response
 from /deps/axum/middleware import Next as middleware-next, from_fn as from-fn
 from /deps/tower-http/services import ServeDir as serve-dir
 from /core/networking import listen-tcp, tcp-listener
-from /core/networking/native import native-socket-address as socket-addr, native-tcp-listener
+from /core/networking/native import native-tcp-listener
 from /core/errors import throwable, coercion-error
 from /streaky/http-server/internal import routes, http-method, incoming-request, wire-response, encoded-response
 from /core/collections import list
-from /deps/axum/extract/connect-info import IntoMakeServiceWithConnectInfo as into-make-service-with-connect-info
 from /deps/http import StatusCode as status-code
 
 # Generated class composition protocol. Endpoints are declared on api-using route groups.
@@ -185,9 +184,8 @@ public class application
         if maximum > 0
             await serve-limited; move bound, router, maximum
             return none
-        listener = bound.into-native;
-        service into-make-service-with-connect-info of (native-router, socket-addr) = (router.into_make_service_with_connect_info of socket-addr);
-        await native-serve; listener, service
+        listener native-tcp-listener|none = bound.into-native;
+        await serve-unlimited; listener, move router
         return none
 
     # Wait for shutdown, stop accepting, and drain active responses and upgrades.
@@ -239,6 +237,18 @@ private function apply-access-policy native-router; router native-router, direct
             return await next.run; request
         return (status-code::FORBIDDEN).into_response;
     return router.layer; (from-fn; middleware)
+
+private async function serve-unlimited none; listener mutable ref (native-tcp-listener|none), router native-router
+    # Keep the outer MapResponse function item inferred until projected
+    # services can carry its native callback type through the make-service.
+    rust
+        let listener = listener.take().expect("listener is owned exactly once");
+        let service = crate::method_allow::service(router.with_state::<()>(()));
+        let make = <_ as axum::ServiceExt<axum::extract::Request>>::
+            into_make_service_with_connect_info::<std::net::SocketAddr>(service);
+        // Axum retries accept errors internally and never completes.
+        axum::serve(listener, make).await.expect("axum::serve is infallible");
+    return none
 
 # Transfer unique backing into the native accept/drain coordinator.
 # The coordinator retains pinned native connection futures while signalling drain.

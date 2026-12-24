@@ -147,7 +147,7 @@ tool = "streaky/http-server::http"
         return run_compiler([COMPILER, action, str(root)], label=label, cwd=root,
                             capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
 
-    def responses(self, built, requests, *arguments, cwd=None):
+    def responses(self, built, requests, *arguments, cwd=None, raw=False):
         self.assertEqual(built.returncode, 0, built.stderr[-6000:])
         server = subprocess.Popen([built.stdout.strip().splitlines()[-1], *arguments],
                                   stdout=subprocess.PIPE, text=True, cwd=cwd)
@@ -161,7 +161,10 @@ tool = "streaky/http-server::http"
                     conn.request(method, path, body, {'Content-Type': 'application/json'} if body else {})
                     response = conn.getresponse()
                     payload = response.read()
-                    results.append((response.status, json.loads(payload) if response.status == 200 else None))
+                    if raw:
+                        results.append((response.status, response.getheaders(), payload))
+                    else:
+                        results.append((response.status, json.loads(payload) if response.status == 200 else None))
                 finally:
                     conn.close()
             return results
@@ -389,6 +392,118 @@ main
 
 ''')
         self.reject(root, mixed, message, origin='schema string;')
+
+    def test_split_registrations_list_head_once_and_dispatch_explicit_handler(self):
+        root = self.workspace()
+        self.manifest(root)
+        source = IMPORTS + '''from /core/process import arguments
+from /core/time import clock, duration
+from /generated/http-server import build-application
+from /streaky/http-server/annotations import head
+from /streaky/http-server/internal import incoming-request, wire-response, encoded-response
+
+@[http-application;]
+class website
+    @[mount; '/split']
+    function nested-get readers;
+        return instance readers;
+
+    @[mount; '/split']
+    function nested-head metadata;
+        return instance metadata;
+
+    @[mount; '/']
+    function root-head metadata;
+        return instance metadata;
+
+    @[mount; '/']
+    function root-get readers;
+        return instance readers;
+
+class readers uses api
+    @[get; '/x']
+    async function read int;
+        return 7
+
+    @[get; '/other']
+    async function other int;
+        return 8
+
+class metadata uses api
+    @[head; '/x']
+    async function describe string throws throwable;
+        response = this.response
+        if response != none
+            response.set-status; 202
+            response.set-header; 'x-head', 'explicit'
+        return 'hidden'
+
+    @[post; '/other']
+    async function submit int;
+        return 9
+
+async function read-raw wire-response; _request incoming-request
+    return encoded-response; 200, 'text/plain', 'raw'
+
+async function head-raw wire-response; _request incoming-request
+    return encoded-response; 203, 'text/plain', 'hidden'
+
+async function shutdown none throws throwable;
+    await clock::sleep; (duration::seconds; 60)
+    return none
+
+async function main throws throwable;
+    app = build-application; (instance website;)
+    app = app.route; 'GET', '/raw', read-raw
+    app = app.route; 'HEAD', '/raw', head-raw
+    app = app.route; 'HEAD', '/reverse', head-raw
+    app = app.route; 'POST', '/reverse', read-raw
+    app = app.route; 'GET', '/reverse', read-raw
+    app = app.route; 'HEAD', '/other', head-raw
+    app = app.route; 'PUT', '/other', read-raw
+    argv = arguments;
+    if argv[0].text == 'limited'
+        app = app.with-connection-limit; 2
+    listener = await listen-tcp; '127.0.0.1:0'
+    print; listener.local-address
+    if argv[0].text == 'graceful'
+        await app.serve-listener-until; move listener, shutdown
+        return
+    await app.serve-listener; move listener
+
+main
+'''
+        write_input(root / 'src/main.trn', source)
+        built = self.compile(root, 'build', 'split GET and HEAD registrations')
+        cases = [
+            ('/split/x', ['GET', 'HEAD'], b'7', 202),
+            ('/x', ['GET', 'HEAD'], b'7', 202),
+            ('/raw', ['GET', 'HEAD'], b'raw', 203),
+            ('/reverse', ['GET', 'HEAD', 'POST'], b'raw', 203),
+            ('/split/other', ['GET', 'HEAD', 'POST'], b'8', 200),
+            ('/other', ['GET', 'HEAD', 'POST', 'PUT'], b'8', 203),
+        ]
+        requests = [(verb, path, None) for path, *_ in cases for verb in ('TRACE', 'GET', 'HEAD')]
+        requests.append(('GET', '/openapi.json', None))
+        for mode in ('ordinary', 'limited', 'graceful'):
+            replies = iter(self.responses(built, requests, mode, raw=True))
+            for path, allowed, body, head_status in cases:
+                rejected, get, head = next(replies), next(replies), next(replies)
+                with self.subTest(mode=mode, path=path):
+                    self.assertEqual(rejected[0], 405)
+                    self.assertCountEqual(
+                        [token.strip() for name, value in rejected[1] if name.lower() == 'allow'
+                         for token in value.split(',')], allowed)
+                    self.assertEqual((get[0], get[2]), (200, body))
+                    self.assertEqual((head[0], head[2]), (head_status, b''))
+                    if head_status == 202:
+                        self.assertIn(('x-head', 'explicit'), [(k.lower(), v) for k, v in head[1]])
+            status, _, payload = next(replies)
+            self.assertEqual(status, 200)
+            paths = json.loads(payload)['paths']
+            for path in ('/split/x', '/x'):
+                self.assertIn('get', paths[path])
+                self.assertIn('head', paths[path])
 
     def test_custom_transport_and_schema_share_one_mount(self):
         root = self.workspace()

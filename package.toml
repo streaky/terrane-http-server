@@ -53,6 +53,8 @@ effects = ["build", "networking", "filesystem"]
 [rust-modules]
 # Native Body poll/size-hint implementations and bounded body collection.
 conversions = "rust/conversions.rs"
+# Final 405 headers, after Axum has composed all method routers.
+method_allow = "rust/method_allow.rs"
 # Pinned Hyper connection draining with admission leases through upgrades.
 shutdown_serving = "rust/shutdown_serving.rs"
 # Native Tower Layer/Service and Body wrappers observe streaming and drop.
@@ -117,6 +119,7 @@ effects = ["build"]
 [rust-dependencies.tower]
 version = "=0.5.3"
 default-features = false
+features = ["util"]
 effects = ["build"]
 
 [rust-dependencies.pin-project-lite]
