@@ -114,7 +114,6 @@ async function main throws throwable;
     app = app.with-address; 'not-a-listen-address'
     print; listener.local-address
     await app.serve-listener; move listener
-main
 """
         (cls.directory / "src/main.trn").write_text(source)
         built = subprocess.run([str(COMPILER), "build", str(cls.directory)],

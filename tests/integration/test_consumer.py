@@ -505,7 +505,6 @@ async function main throws throwable;
         app = mount-default; move app
     app = app.with-address; supplied[0].text
     await app.serve;
-main
 """)
         write_input(directory / "package.toml", "\n".join(manifest))
         write_input(directory / "src/main.trn", "".join(source))
@@ -622,8 +621,6 @@ async function main throws throwable;
     listener = await listen-tcp; '127.0.0.1:0'
     print; listener.local-address
     await app.serve-listener; move listener
-
-main
 """
         directory = self.application_workspace("composed-groups")
         write_selection(directory, manual + automatic)
@@ -1006,8 +1003,6 @@ async function main throws throwable;
     address = supplied[0].text
     app = app.with-address; address
     await app.serve;
-
-main
 """)
         build = run_compiler([str(COMPILER), "build", str(directory)],
             label="supported methods and scalar responses", capture_output=True, text=True, timeout=COMPILER_TIMEOUT)
@@ -1352,7 +1347,6 @@ async function main throws throwable;
     listener = await listen-tcp; '127.0.0.1:0'
     print; listener.local-address
     await app.serve-listener; move listener
-main
 """)
         built = run_compiler([str(COMPILER), "build", str(directory)],
             label="declared response schemas and raw queries", capture_output=True, text=True, timeout=COMPILER_TIMEOUT)

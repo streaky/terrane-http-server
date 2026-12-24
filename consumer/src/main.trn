@@ -788,5 +788,3 @@ function main;
         output.emit;
     catch consumer-error as error
         emit-error; (error-origin;), error.message
-
-main

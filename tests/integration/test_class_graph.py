@@ -87,8 +87,6 @@ async function main throws throwable;
     listener = await listen-tcp; '127.0.0.1:0'
     print; listener.local-address
     await app.serve-listener; move listener
-
-main
 '''
 EXACT = IMPORTS + '''from /streaky/http-server import create-application
 from /generated/http-server import mount-annotated
@@ -105,8 +103,6 @@ async function main throws throwable;
     listener = await listen-tcp; '127.0.0.1:0'
     print; listener.local-address
     await app.serve-listener; move listener
-
-main
 '''
 EXACT = EXACT.replace('endpoint, get, post, query, body,', 'endpoint, get, post, path, query, body,')
 EXACT_DECLARATIONS = [
@@ -278,8 +274,6 @@ async function main throws throwable;
     listener = await listen-tcp; '127.0.0.1:0'
     print; listener.local-address
     await app.serve-listener; move listener
-
-main
 ''')
         built = self.compile(root, 'build', 'two generated float codec namespaces')
         data = {'reading': 123456789.125, 'tolerance': 0.25}
@@ -363,8 +357,6 @@ async function main throws throwable;
     listener = await listen-tcp; '127.0.0.1:0'
     print; listener.local-address
     await app.serve-listener; move listener
-
-main
 '''
         write_input(root / 'src/main.trn', source)
         built = self.compile(root, 'build', 'independent vendor and application documents')
@@ -470,8 +462,6 @@ async function main throws throwable;
         await app.serve-listener-until; move listener, shutdown
         return
     await app.serve-listener; move listener
-
-main
 '''
         write_input(root / 'src/main.trn', source)
         built = self.compile(root, 'build', 'split GET and HEAD registrations')
@@ -537,8 +527,6 @@ async function main throws throwable;
     listener = await listen-tcp; '127.0.0.1:0'
     print; listener.local-address
     await app.serve-listener; move listener
-
-main
 '''
         write_input(root / 'src/main.trn', source)
         download, original, published = self.responses(
