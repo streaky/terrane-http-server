@@ -6,7 +6,9 @@ class {{ data.name }} implements controller
         this.source = move source
 
     consuming function routes routes; registered-routes routes
-{% for operation in data.operations %}        registered-routes = registered-routes.endpoint; (instance http-method::{{ operation.method-key }};), {{ operation.path-source }}, this.adapt-handler{{ operation.index }}{% if operation.negotiated %}, true{% endif %}
+{% for group in data.paths %}        methods = instance route-methods; {{ group.path-source }}
+{% for operation in group.operations %}        methods = methods.add; (instance http-method::{{ operation.method-key }};), this.adapt-handler{{ operation.index }}{% if operation.negotiated %}, true{% endif %}
+{% endfor %}        registered-routes = registered-routes.register; move methods
 {% endfor %}        return registered-routes
-{% for operation in data.operations %}
-{{ operation.adapter }}{% endfor %}
+{% for group in data.paths %}{% for operation in group.operations %}
+{{ operation.adapter }}{% endfor %}{% endfor %}
