@@ -25,6 +25,26 @@ public class routes
         this.router = move router
 
     consuming function endpoint routes; method http-method, path string, handler async function from incoming-request to wire-response throws throwable, vary-accept bool = false
+        methods = instance route-methods; move path
+        methods = methods.add; method, move handler, vary-accept
+        return this.register; move methods
+
+    consuming function register routes; methods route-methods
+        router = move this.router
+        router = router.route; methods.path, (move methods.registered)
+        return instance routes; move router
+
+# Axum's GET already advertises HEAD. Adding methods to one router deduplicates
+# Allow while preserving an explicit HEAD handler; merging routers concatenates it.
+public class route-methods
+    path string
+    registered native-method-router = native-method-router::new;
+
+    function construct; path string
+        this.path = move path
+
+    consuming function add route-methods; method http-method, handler async function from incoming-request to wire-response throws throwable, vary-accept bool = false
+        path = this.path
         callback = async function native-response; request native-request
             is-head bool = request-is-head; request
             try
@@ -42,8 +62,7 @@ public class routes
             catch
                 response.discard;
                 return native-status-response; (status-code::INTERNAL-SERVER-ERROR), vary-accept
-        router = move this.router
-        registered native-method-router = native-method-router::new;
+        registered = move this.registered
         match method
             case http-method::get
                 registered = registered.get; callback
@@ -59,8 +78,8 @@ public class routes
                 registered = registered.head; callback
             case http-method::options
                 registered = registered.options; callback
-        router = router.route; path, registered
-        return instance routes; move router
+        this.registered = move registered
+        return this
 
 private function request-is-head bool; request ref native-request
     return ((request.method;).as_str;) == 'HEAD'

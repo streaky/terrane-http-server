@@ -164,6 +164,19 @@ class CatalogHttpTests(DemoHttpTestCase):
             headers={"Accept": "application/json;q=0,application/yaml;q=0.5,*/*;q=0.1"})
         self.assertEqual((status, content_type, yaml.safe_load(body)), (200, "application/yaml", "ok"))
 
+    def test_method_not_allowed_lists_each_method_once(self):
+        for path, allowed in (("/catalog-note", ["GET", "HEAD"]),
+                              ("/api/items/1", ["GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"])):
+            with self.subTest(path=path):
+                connection, response = self.response("POST", path)
+                try:
+                    self.assertEqual(response.status, 405)
+                    self.assertCountEqual(
+                        [token.strip() for token in response.getheader("Allow", "").split(",")], allowed)
+                finally:
+                    response.close()
+                    connection.close()
+
     def test_head_preserves_negotiated_get_headers_without_a_body(self):
         for path in ["/api/items/1", "/api/items/1?detailed=true",
                      "/api/items/99", "/api/items/abc", "/api/items/1?detailed=invalid"]:

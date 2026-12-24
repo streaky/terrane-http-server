@@ -27,17 +27,32 @@ from /http-server-consumer/responses import
     response-spec, response-specs, declared-schema, status-response, has-status,
     response-description, response-with-content
 
+function index-path; paths mutable ref (map of string, list of int), path string, index int
+    if (paths.get.checked; path) == none
+        paths.set; path, (list; index)
+    else
+        methods = mutable ref paths[path]
+        methods.append; index
+
 function template-operations list of template-value throws consumer-error; operations ref list of operation, first int
-    values list of template-value = list
+    paths map of string, list of int = map;
     for index in (range; first, operations.length)
-        item = ref operations[index]
-        fields map of string, template-value = map;
-        fields.set; 'index', (text-value; ((index - first).to-string;))
-        fields.set; 'method-key', (text-value; (method-key; item.method, (make-document-none;)))
-        fields.set; 'path-source', (text-value; (source-quote; item.path))
-        fields.set; 'adapter', (text-value; item.adapter)
-        fields.set; 'negotiated', (bool-value; item.negotiated)
-        values.append; (template-object-value; fields)
+        index-path; paths, operations[index].path, index
+    values list of template-value = list
+    for path in (paths.keys;)
+        methods list of template-value = list
+        for index in paths[path]
+            item = ref operations[index]
+            fields map of string, template-value = map;
+            fields.set; 'index', (text-value; ((index - first).to-string;))
+            fields.set; 'method-key', (text-value; (method-key; item.method, (make-document-none;)))
+            fields.set; 'adapter', (text-value; item.adapter)
+            fields.set; 'negotiated', (bool-value; item.negotiated)
+            methods.append; (template-object-value; fields)
+        group map of string, template-value = map;
+        group.set; 'path-source', (text-value; (source-quote; path))
+        group.set; 'operations', (template-list-value; move methods)
+        values.append; (template-object-value; group)
     return values
 
 function controller-source string throws consumer-error; engine ref template-engine, name string, owner string, operations ref list of operation, first int
@@ -45,7 +60,7 @@ function controller-source string throws consumer-error; engine ref template-eng
     values.set; 'name', (text-value; name)
     alias = name + '-source'
     values.set; 'source-type', (text-value; alias)
-    values.set; 'operations', (template-list-value; (template-operations; operations, first))
+    values.set; 'paths', (template-list-value; (template-operations; operations, first))
     pieces = owner.split; '::'
     imports = 'from ' + pieces[0] + ' import ' + pieces[1] + ' as ' + alias
     values.set; 'imports', (text-value; imports)
@@ -595,11 +610,7 @@ function openapi-source string throws consumer-error; engine ref template-engine
         item = ref operations[index]
         if item.documented
             indices.set; item.owner, 0
-            if (paths.get.checked; item.mounted-path) == none
-                paths.set; item.mounted-path, (list; index)
-            else
-                methods = mutable ref paths[item.mounted-path]
-                methods.append; index
+            index-path; paths, item.mounted-path, index
     parameters-source string = ''
     active-source string = ''
     all-source string = ''

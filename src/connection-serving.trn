@@ -10,26 +10,33 @@ from /deps/axum/extract import ConnectInfo as connect-info
 from /deps/tokio/net import SocketAddr as socket-address
 from /deps/tokio/sync/broadcast import Sender as connection-lease
 from /deps/hyper-util/rt import TokioIo as tokio-io, TokioExecutor as tokio-executor
-from /deps/hyper-util/service import TowerToHyperService as hyper-service
 from /deps/hyper-util/server/conn/auto import Builder as connection-builder
 from /deps/tower-http/add-extension import AddExtension as add-extension
 
-private async function drive-connection none throws throwable; stream tcp-stream, peer string, router native-router, lease (connection-lease of uint8)
+private async function drive-connection none throws throwable; io mutable ref ((tokio-io of native-tcp-stream)|none), peer string, router native-router, lease (connection-lease of uint8)
     address = socket-address::from_str; peer
     context = instance (connect-info of socket-address); address
     # Wrap the service, not every route. Each request inherits the peer and
     # the lease; an upgraded session retains its lease beyond HTTP completion.
     peer-service = (add-extension of (native-router, (connect-info of socket-address)))::new; router, context
     connection-service = (add-extension of ((add-extension of (native-router, (connect-info of socket-address))), (connection-lease of uint8)))::new; peer-service, move lease
-    native = stream.into-native;
-    io tokio-io of native-tcp-stream = (tokio-io of native-tcp-stream)::new; move native
-    service hyper-service of (add-extension of ((add-extension of (native-router, (connect-info of socket-address))), (connection-lease of uint8))) = (hyper-service of (add-extension of ((add-extension of (native-router, (connect-info of socket-address))), (connection-lease of uint8))))::new; connection-service
-    await ((connection-builder of tokio-executor)::new; (tokio-executor::new;)).serve_connection_with_upgrades; io, service
+    builder = (connection-builder of tokio-executor)::new; (tokio-executor::new;)
+    # As in serve-listener, keep MapResponse's native callback type inferred
+    # through the transport adapter until it can be projected.
+    rust
+        let io = io.take().expect("connection stream is owned exactly once");
+        let service = hyper_util::service::TowerToHyperService::new(
+            crate::method_allow::service(connection_service),
+        );
+        // As in graceful serving, a disconnect only ends this connection.
+        let _ = builder.serve_connection_with_upgrades(io, service).await;
     return none
 
 private async function serve-connection none throws throwable; stream tcp-stream, peer string, router native-router, lease (connection-lease of uint8)
     try
-        await drive-connection; move stream, peer, router, move lease
+        native = stream.into-native;
+        io (tokio-io of native-tcp-stream)|none = (tokio-io of native-tcp-stream)::new; move native
+        await drive-connection; io, peer, router, move lease
     catch throwable
         # Setup, malformed requests and disconnects end only this connection.
         return none

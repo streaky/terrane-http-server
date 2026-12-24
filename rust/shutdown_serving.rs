@@ -118,7 +118,7 @@ async fn connection(
         let builder = Builder::new(TokioExecutor::new());
         let connection = builder.serve_connection_with_upgrades(
             TokioIo::new(stream),
-            TowerToHyperService::new(service),
+            TowerToHyperService::new(crate::method_allow::service(service)),
         );
         tokio::pin!(connection);
         if *stopping.borrow() {

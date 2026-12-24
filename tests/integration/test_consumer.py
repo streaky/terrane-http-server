@@ -1065,6 +1065,14 @@ main
                     return response.status, response.getheaders(), response.read()
                 finally:
                     connection.close()
+            for path, allowed in (("/method", [*expected, "HEAD", "OPTIONS"]),
+                                  ("/head-scalar", ["HEAD"]), ("/optional", ["GET", "HEAD"])):
+                with self.subTest(disallowed_at=path):
+                    status, headers, _ = raw_request(path, method="TRACE")
+                    self.assertEqual(status, 405)
+                    self.assertCountEqual(
+                        [token.strip() for name, value in headers if name.lower() == "allow"
+                         for token in value.split(",")], allowed)
             status, headers, payload = raw_request("/method", method="HEAD")
             self.assertEqual((status, payload), (202, b""))
             self.assertEqual(dict(headers)["x-head"], "explicit")
