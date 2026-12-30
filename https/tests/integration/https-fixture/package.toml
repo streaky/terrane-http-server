@@ -1,0 +1,12 @@
+package = "https-fixture"
+executor = "threaded"
+prelude = true
+
+[namespaces]
+"https-fixture" = "src"
+
+[terrane-dependencies.streaky.http-server]
+path = "../../../.."
+
+[terrane-dependencies.streaky.http-server-https]
+path = "../../.."

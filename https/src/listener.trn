@@ -1,0 +1,105 @@
+namespace streaky/http-server-https
+
+from /core/errors import throwable
+from /core/networking/native import native-tcp-listener
+from /deps/axum import Router as native-router
+from /deps/http import Extensions as native-extensions
+from /streaky/http-server import listener-security
+
+public class https-error implements throwable
+    message string
+
+    function construct; message string
+        this.message = move message
+
+    function render string;
+        return this.message
+
+public class https-identity
+    address string
+    revision uint64
+    fingerprint string
+
+    private function construct; address string, revision uint64, fingerprint string
+        this.address = move address
+        this.revision = revision
+        this.fingerprint = move fingerprint
+
+private function snapshot https-identity; address string, revision uint64, fingerprint string
+    return instance https-identity; move address, revision, move fingerprint
+
+# Only the native TLS module can name the rustls configuration and its live
+# generation. The projected type map is private and copies share one control.
+public class https-listener implements listener-security
+    private control native-extensions
+
+    private function construct; control native-extensions
+        this.control = move control
+
+    function identity https-identity|none;
+        control = ref this.control
+        describe = snapshot
+        return rust
+            crate::http_tls::identity(control).map(|info| describe(info.address, info.revision, info.fingerprint))
+
+    async function rotate https-identity throws https-error; name string
+        problem = ''
+        updated = await replace-identity; this.control, name, problem
+        if updated != none
+            return move updated
+        throw https-error; move problem
+
+    async function serve-tls none throws throwable; listener native-tcp-listener, router native-router, maximum uint32, shutdown async function to none throws throwable, connection-ms uint32
+        socket native-tcp-listener|none = move listener
+        problem = ''
+        failure = await run-https; this.control, socket, move router, maximum, move shutdown, connection-ms, problem
+        if failure != none
+            throw failure
+        if problem != ''
+            throw https-error; move problem
+        return none
+
+public function self-signed-https https-listener throws https-error; name string
+    return prepare-https; move name, none
+
+public function https-from-pem https-listener throws https-error; chain-path string, key-path string
+    return prepare-https; move chain-path, move key-path
+
+private function prepare-https https-listener throws https-error; source string, key-path string|none
+    problem = ''
+    control = prepare-control; source, key-path, problem
+    if control != none
+        return instance https-listener; move control
+    throw https-error; move problem
+
+private function prepare-control native-extensions|none; source ref string, key-path ref (string|none), problem mutable ref string
+    # The module retains the key; only setup failures cross the Rust boundary.
+    return rust
+        match key_path {
+            Some(path) => crate::http_tls::load(source, path),
+            None => crate::http_tls::generate(source),
+        }.map_err(|message| *problem = message).ok()
+
+private async function replace-identity https-identity|none; control ref native-extensions, name ref string, problem mutable ref string
+    # Wait for the old generation's native handshake and HTTP futures to retire.
+    describe = snapshot
+    return rust
+        crate::http_tls::rotate(control, name).await
+            .map(|info| describe(info.address, info.revision, info.fingerprint))
+            .map_err(|message| *problem = message).ok()
+
+private async function run-https throwable|none; control ref native-extensions, socket mutable ref (native-tcp-listener|none), router native-router, maximum uint32, shutdown async function to none throws throwable, connection-ms uint32, problem mutable ref string
+    # The pinned worker owns the original socket and native accept future. Keep
+    # callback failure identity separate from an invalid listener lifecycle.
+    return rust
+        let listener = socket.take().expect("one bound HTTPS listener");
+        match crate::http_tls::activate(control, &listener) {
+            Ok(active) => crate::shutdown_serving::serve_listeners_until(
+                vec![listener], router, maximum, async move { shutdown().await },
+                connection_ms, move |stream| active.connect(stream),
+            ).await.err(),
+            Err(message) => {
+                *problem = message;
+                None
+            }
+        }

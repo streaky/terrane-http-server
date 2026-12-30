@@ -44,8 +44,20 @@ The [demo site](demo/src/site.trn) mounts the catalogue, which in turn mounts or
 
 A nonempty `declarations` list still selects only the named declarations. Use that mode for partial or manual mounting. To migrate from the experimental `http-graph` export, switch to `http`, remove the class inventory and mark an application root. See the [annotation guide](docs/src/records/guides/annotations.yaml).
 
+## Serve HTTPS directly
+
+For a self-signed certificate, add the optional [`streaky/http-server-https`](https/package.toml) package alongside `streaky/http-server`. Import `self-signed-https` from `/streaky/http-server-https` and `listen-tcp` from `/core/networking`. With your existing application and shutdown callback:
+
+```terrane
+tls = self-signed-https; 'localhost'
+bound = await listen-tcp; '127.0.0.1:8443'
+await app.serve-listener-until; move bound, shutdown, connection-ms = 30000, tls = tls
+```
+
+Keep a copy of `tls` to read the active public-key fingerprint and rotate the generated key locally. Give clients the expected fingerprint through an independent, authenticated channel. For a certificate issued by a trusted CA, use `https-from-pem` with the chain and private key paths instead. See [Serve HTTPS directly](docs/src/records/guides/https.yaml) and the [standalone application](https/tests/integration/https-fixture/src/main.trn).
+
 ## Deploy behind a proxy
 
-The server listens on plain TCP. For a public deployment, terminate TLS at a trusted reverse proxy and configure header and idle timeouts there: a connection limit alone cannot prevent idle clients from occupying every slot. Forwarded identity is trusted only from an explicitly allowed direct peer. See [proxy trust and access policy](docs/src/records/guides/proxy-security.yaml) and the [listener and graceful shutdown reference](docs/src/records/api/application.yaml).
+Plain HTTP is still the default and needs no TLS dependency. If a reverse proxy terminates TLS, configure header and idle timeouts there: a connection limit alone cannot prevent idle clients from occupying every slot. Forwarded identity is trusted only from an explicitly allowed direct peer. See [proxy trust and access policy](docs/src/records/guides/proxy-security.yaml) and the [listener and graceful shutdown reference](docs/src/records/api/application.yaml).
 
 [MIT License](LICENSE)

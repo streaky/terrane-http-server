@@ -86,9 +86,9 @@ documentation:
             does not validate or walk multiple proxy hops. If multiple proxies are involved,
             configure the edge proxy to normalize authoritative client identity and scheme
             before forwarding. Restrict direct peers so untrusted clients cannot inject
-            headers that the application will trust. The server binds plain TCP; TLS
-            termination must happen at the trusted proxy, which should forward the external
-            scheme using trusted metadata.
+            headers that the application will trust. The proxy can forward to plain
+            HTTP or to a [[http-server.guide.https]] listener. In either case, the
+            proxy should report the external scheme using trusted metadata.
 
             Effective scheme uses the rightmost `Forwarded` element's `proto`, or
             rightmost `X-Forwarded-Proto` only when `Forwarded` is absent. Scheme is
@@ -96,8 +96,8 @@ documentation:
             a guessed HTTPS value. Quoted delimiters are not interpreted as parameters;
             quoted-pair escapes currently make scheme unknown. The original header
             bytes remain accessible. Authority comes from the request URI or Host,
-            not an unvalidated forwarded-host header. TLS protocol and certificate
-            information are unavailable because this listener does not terminate TLS.
+            not an unvalidated forwarded-host header. An origin listener's own
+            certificate cannot identify the proxy's public TLS key.
         - type: example
           id: proxy-normalization
           title: "Expected edge-proxy normalization"
@@ -131,6 +131,7 @@ documentation:
             on [[http-server.api.application]].
   see-also:
     - http-server.api.access-policy
+    - http-server.guide.https
     - http-server.guide.websockets
     - http-server.guide.application-routing
 

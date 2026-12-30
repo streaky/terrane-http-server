@@ -98,7 +98,7 @@ documentation:
         and upgraded WebSocket sessions are then drained before returning. A callback
         error retains its original identity and propagates only after that drain.
 
-        All three accept an optional final `connection-ms: uint32 = 0`. Zero
+        All three accept an optional `connection-ms: uint32 = 0`. Zero
         leaves the lifetime unlimited. A positive value bounds the entire HTTP
         connection from acceptance, including initial headers, all keep-alive
         requests, handler and response time, and any graceful drain. Activity
@@ -106,6 +106,14 @@ documentation:
         interrupting a response without an HTTP error status. It does not
         close an upgraded WebSocket or release that session's slot early.
         Use a separate body deadline when an HTTP timeout response matters.
+
+        `serve-listener-until` also accepts `tls: listener-security|none = none`
+        after the deadline. Supply an `https-listener` from the optional
+        `streaky/http-server-https` package to enable TLS on this socket.
+        See [[http-server.guide.https]] for self-signed and PEM identities.
+        Each handshake runs in its connection's slot within the same deadline.
+        Invalid TLS never reaches the router. On shutdown, incomplete handshakes
+        are cancelled rather than drained. Without `tls` the socket serves plain HTTP.
 
         These methods preserve route composition, network policies, peer metadata,
         WebSocket support, and connection limits. The listener overloads use the
@@ -166,7 +174,7 @@ documentation:
             consuming async function serve none throws throwable;
             consuming async function serve-listener none throws throwable; bound tcp-listener
             consuming async function serve-until none throws throwable; shutdown async function to none throws throwable, connection-ms uint32 = 0
-            consuming async function serve-listener-until none throws throwable; bound tcp-listener, shutdown async function to none throws throwable, connection-ms uint32 = 0
+            consuming async function serve-listener-until none throws throwable; bound tcp-listener, shutdown async function to none throws throwable, connection-ms uint32 = 0, tls listener-security|none = none
             consuming async function serve-listeners-until none throws throwable; bounds list of tcp-listener, shutdown async function to none throws throwable, connection-ms uint32 = 0
       response: null
       diagnostic: null
@@ -176,6 +184,7 @@ documentation:
     - http-server.api.create-application
     - http-server.api.http-messages
     - http-server.api.server-config
+    - http-server.guide.https
     - http-server.guide.proxy-security
 provenance:
   specification: null

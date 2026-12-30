@@ -67,7 +67,7 @@ function context-with-forwarding request-context; forwarded string, legacy strin
     return capture-request-context; (trust-test-request; move built, trusted), '/metadata'
 
 private function trust-test-request native-request; request native-request, trusted bool
-    install-proxy-metadata; request, none, trusted
+    install-proxy-metadata; request, none, trusted, false
     return move request
 
 function test-forwarded-scheme-respects-trust-and-standard-precedence;
@@ -87,6 +87,18 @@ function test-forwarded-scheme-respects-trust-and-standard-precedence;
     assert-equal-bool; scheme != none, true
     if scheme != none
         assert-equal-string; scheme, 'https'
+
+function test-trusted-proxy-over-tls-reports-external-scheme;
+    request = native-request::new; (native-body::empty;)
+    install-proxy-metadata; request, none, true, true
+    unknown = capture-request-context; request, '/'
+    assert-equal-bool; (unknown.scheme;) == none, true
+    (request.headers_mut;).insert; (native-header-name::from_str; 'x-forwarded-proto'), (native-header-value::from_str; 'http')
+    external = capture-request-context; request, '/'
+    scheme = external.scheme;
+    assert-equal-bool; scheme != none, true
+    if scheme != none
+        assert-equal-string; scheme, 'http'
 
 function test-undecodable-rightmost-legacy-scheme-fails-closed;
     builder = request-builder::new;

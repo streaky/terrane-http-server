@@ -1,0 +1,171 @@
+format: 1
+id: http-server.guide.https
+kind: topic
+surface: null
+lifecycle:
+  status: current
+  stability: experimental
+  since: "unversioned"
+  deprecated-since: null
+  removed-in: null
+  replacement: null
+documentation:
+  status: complete
+  title: Serve HTTPS directly
+  title-style: text
+  summary: Use a self-signed certificate or a PEM chain, read the active public-key fingerprint and rotate a generated key without rebinding.
+  tags: [http-server, https, tls, certificates]
+  blocks:
+    - type: markdown
+      markdown: |-
+        Use the optional HTTPS package when the application terminates TLS. It uses
+        the same routes, access policies, connection limits and graceful shutdown
+        as plain HTTP. Plain listeners and applications behind a TLS-terminating
+        proxy don't need this dependency.
+
+        Add both packages to the application. Adjust these paths relative to its
+        manifest. A restricted profile needs `tls`, `entropy` and `clocks` in
+        addition to the HTTP dependencies' `build`, `networking` and `filesystem`.
+    - type: example
+      id: https-dependencies
+      title: Local dependencies
+      language: toml
+      mode: illustrative
+      target: null
+      timeout-ms: null
+      source: |-
+        [terrane-dependencies.streaky.http-server]
+        path = "../http-server"
+
+        [terrane-dependencies.streaky.http-server-https]
+        path = "../http-server/https"
+      response: null
+      diagnostic: null
+      markdown: null
+  sections:
+    - id: self-signed
+      title: Start with a self-signed certificate
+      blocks:
+        - type: markdown
+          markdown: |-
+            Pass the DNS name or IP address clients will verify, without a scheme,
+            port or path. The name on the certificate need not be the local bind
+            address. For example, a wildcard bind address is not a client identity.
+            `self-signed-https` creates a new key and certificate in memory on each
+            call. The private key never needs to be passed to the application.
+
+            Here `app` already has routes and `shutdown` is an async callback.
+            Keep a copy of `tls` in the local control code before awaiting the
+            server. The original socket is used even for a dynamically assigned port.
+        - type: example
+          id: self-signed-listener
+          title: Bind and serve a local application
+          language: terrane
+          mode: illustrative
+          target: null
+          timeout-ms: null
+          source: |-
+            from /core/networking import listen-tcp
+            from /streaky/http-server-https import self-signed-https
+
+            tls = self-signed-https; 'localhost'
+            bound = await listen-tcp; '127.0.0.1:0'
+            app = app.with-connection-limit; 64
+            await app.serve-listener-until; move bound, shutdown, connection-ms = 30000, tls = tls
+          response: null
+          diagnostic: null
+          markdown: null
+        - type: markdown
+          markdown: |-
+            Connect using `localhost`, not the numeric address, for this certificate.
+            A self-signed certificate is not automatically trusted. Give clients the
+            expected public identity over an independently authenticated channel.
+            Verify it and the intended host before sending credentials. Fetching a
+            fingerprint from the same unverified endpoint does not authenticate it.
+
+            This port accepts TLS only. Each handshake occupies a connection slot
+            and shares the HTTP connection's single lifetime from TCP acceptance.
+            A zero lifetime has no deadline. Shutdown cancels incomplete handshakes
+            and drains active responses and upgraded sessions.
+    - id: pem
+      title: Load an existing certificate and key
+      blocks:
+        - type: markdown
+          markdown: |-
+            For an identity managed outside the application, use `https-from-pem`
+            instead. Supply paths to the leaf-first PEM certificate chain and an
+            unencrypted matching PEM private key. Restrict access to the key file.
+            Preparation checks certificate validity periods, the supplied issuer
+            links and the leaf/key match. Clients still verify the name and trust
+            chain. The server need not send the root certificate.
+        - type: example
+          id: pem-listener
+          title: Prepare an operator-managed identity
+          language: terrane
+          mode: illustrative
+          target: null
+          timeout-ms: null
+          source: |-
+            from /streaky/http-server-https import https-from-pem
+
+            tls = https-from-pem; 'fullchain.pem', 'private-key.pem'
+          response: null
+          diagnostic: null
+          markdown: null
+        - type: markdown
+          markdown: |-
+            A preparation failure throws `https-error`. It never falls back to a
+            generated key or to plaintext. Files are not watched. To use renewed
+            files prepare a new listener, rather than rotating into a self-signed
+            identity.
+    - id: active-identity
+      title: Read and rotate the active public identity
+      blocks:
+        - type: markdown
+          markdown: |-
+            Both factories return an `https-listener`. Its copies share one serving
+            lifetime. `identity()` returns `none` before serving and after the
+            listener stops accepting. While active it returns an `https-identity`
+            snapshot: `address` is the actual bound socket address, `revision` is
+            a `uint64` starting at one, and `fingerprint` is `spki-sha256-v1:`
+            followed by the lowercase hexadecimal SHA-256 digest of the leaf
+            certificate's DER-encoded SubjectPublicKeyInfo. This identifies the
+            public key, not the certificate bytes or a proxy's identity.
+        - type: example
+          id: read-https-identity
+          title: Inspect a running listener through a retained handle
+          language: terrane
+          mode: illustrative
+          target: null
+          timeout-ms: null
+          source: |-
+            active = tls.identity;
+            if active != none
+                print; active.address
+                print; active.revision
+                print; active.fingerprint
+          response: null
+          diagnostic: null
+          markdown: null
+        - type: markdown
+          markdown: |-
+            For a generated identity, use `next = await tls.rotate; 'localhost'`
+            from a local control task to prepare a fresh key and certificate.
+            New handshakes use the replacement immediately after the switch.
+            The call returns the new snapshot after the old handshakes and HTTP
+            connections retire. In-flight responses can be interrupted. Already
+            upgraded sessions remain application-owned. This is not TLS
+            renegotiation and there is no HTTP control route.
+
+            An invalid name, inactive handle or operator-managed identity raises
+            `https-error` without replacing an active key or advancing its revision.
+            If publishing fingerprints, serialize updates and discard stale results.
+            Revisions are local to one listener, not persistent counters across restarts.
+  see-also:
+    - http-server.api.application
+    - http-server.guide.proxy-security
+    - http-server.api.http-messages
+provenance:
+  specification: null
+  conformance: null
+  compiler: null

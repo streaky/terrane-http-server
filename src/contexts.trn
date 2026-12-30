@@ -45,6 +45,8 @@ public class request-context
         this.origin-scheme = 'http'
         if this.trusted
             this.origin-scheme = forwarded-scheme; this
+        else if request-encrypted; request
+            this.origin-scheme = 'https'
 
     function method string;
         return this.verb

@@ -16,6 +16,7 @@ navigation:
     children:
       - source: records/guides/application-routing.yaml
       - source: records/guides/configuration.yaml
+      - source: records/guides/https.yaml
       - source: records/guides/proxy-security.yaml
       - source: records/guides/websockets.yaml
       - source: records/guides/annotations.yaml

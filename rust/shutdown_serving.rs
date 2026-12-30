@@ -15,13 +15,15 @@ use hyper_util::{
     service::TowerToHyperService,
 };
 use std::{
-    future::{Future, poll_fn},
+    future::{Future, Ready, poll_fn, ready},
+    io,
     net::SocketAddr,
     pin::Pin,
     task::Poll,
     time::Duration,
 };
 use tokio::{
+    io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
     sync::{broadcast, watch},
     task::JoinSet,
@@ -34,16 +36,33 @@ struct Listener {
     retry: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
-pub async fn serve_listeners_until<F, E>(
+// Prepare one handshake per accepted socket. A rotating transport also
+// subscribes to retirement of the identity selected at acceptance.
+pub struct Transport<H> {
+    pub handshake: H,
+    pub retired: Option<watch::Receiver<()>>,
+}
+
+pub fn plain(stream: TcpStream) -> Transport<Ready<io::Result<TcpStream>>> {
+    Transport {
+        handshake: ready(Ok(stream)),
+        retired: None,
+    }
+}
+
+pub async fn serve_listeners_until<F, E, H, S>(
     listeners: Vec<TcpListener>,
     router: Router,
     maximum: u32,
     shutdown: F,
     connection_ms: u32,
+    connect: impl Fn(TcpStream) -> Transport<H>,
 ) -> Result<(), E>
 where
     F: Future<Output = Result<(), E>> + Send + 'static,
     E: Send + 'static,
+    H: Future<Output = io::Result<S>> + Send + 'static,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (stop, stopping) = watch::channel(false);
     let mut listeners: Vec<_> = listeners
@@ -95,25 +114,36 @@ where
             }) => {
                 let deadline = (connection_ms != 0)
                     .then(|| Instant::now() + Duration::from_millis(connection_ms.into()));
-                workers.spawn(connection(stream, peer, router.clone(), stopping.clone(), deadline));
+                workers.spawn(connection(connect(stream), peer, router.clone(), stopping.clone(), deadline));
             }
         }
     };
     drop(listeners);
+    drop(connect);
     let _ = stop.send(true);
     while workers.join_next().await.is_some() {}
     outcome
 }
 
-async fn connection(
-    stream: TcpStream,
+async fn connection<H, S>(
+    Transport { handshake, retired }: Transport<H>,
     peer: SocketAddr,
     router: Router,
     mut stopping: watch::Receiver<bool>,
     deadline: Option<Instant>,
-) {
+) where
+    H: Future<Output = io::Result<S>>,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let (lease, mut released) = broadcast::channel::<u8>(1);
     let serve = async move {
+        // Shutdown cancels an unfinished handshake, not an active response.
+        let result = tokio::select! {
+            biased;
+            _ = stopping.changed() => return,
+            stream = handshake => stream,
+        };
+        let Ok(stream) = result else { return };
         let service = AddExtension::new(AddExtension::new(router, ConnectInfo(peer)), lease);
         let builder = Builder::new(TokioExecutor::new());
         let connection = builder.serve_connection_with_upgrades(
@@ -135,12 +165,23 @@ async fn connection(
             }
         }
     };
-    // An explicit HTTP lifetime covers initial headers, keep-alive and drain.
-    // A successful upgrade transfers the socket; its lease must still be held.
-    if let Some(deadline) = deadline {
-        let _ = timeout_at(deadline, serve).await;
+    // One deadline from accept, never restarted after the handshake. Rotation
+    // retires HTTP connections, while normal shutdown still drains responses.
+    let bounded = async move {
+        if let Some(deadline) = deadline {
+            let _ = timeout_at(deadline, serve).await;
+        } else {
+            serve.await;
+        }
+    };
+    if let Some(mut retired) = retired {
+        tokio::select! {
+            biased;
+            Ok(()) = retired.changed() => {}
+            _ = bounded => {}
+        }
     } else {
-        serve.await;
+        bounded.await;
     }
     // HTTP completion alone does not end an upgraded WebSocket session's slot.
     let _ = released.recv().await;

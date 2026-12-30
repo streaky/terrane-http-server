@@ -23,7 +23,7 @@ function test-trusted-proxy-resolves-client-without-client-allowlist;
     peer = ip-addr::from_str; '127.0.0.1'
     client = resolve-client-address; request, peer, true
     assert-forwarded-address; client, '192.0.2.44/32'
-    install-proxy-metadata; request, client, true
+    install-proxy-metadata; request, client, true, false
     assert-forwarded-address; (client-address; request), '192.0.2.44/32'
 
 function test-trusted-proxy-missing-identity-does-not-become-peer;
