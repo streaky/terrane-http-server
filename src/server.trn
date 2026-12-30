@@ -242,8 +242,10 @@ private function apply-access-policy native-router; router native-router, direct
         if not client-allowed
             if client != none
                 client-allowed = client-policy.permits; client
-        install-proxy-metadata; request, client, trust-forwarded, encrypted
         if direct-allowed and client-allowed
+            if encrypted
+                mark-request-encrypted; request
+            install-proxy-metadata; request, client, trust-forwarded
             return await next.run; request
         return (status-code::FORBIDDEN).into_response;
     return router.layer; (from-fn; middleware)

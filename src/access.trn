@@ -13,26 +13,34 @@ from /core/errors import throwable
 class proxy-request-metadata
     private client ip-addr|none
     private trusted bool
-    private encrypted bool
 
-    function construct; client ip-addr|none, trusted bool, encrypted bool
+    function construct; client ip-addr|none, trusted bool
         this.client = client
         this.trusted = trusted
-        this.encrypted = encrypted
 
-function install-proxy-metadata; request mutable ref native-request, client ip-addr|none, trusted bool, encrypted bool
+# Transport belongs to the listener. Middleware can replace the resolved client
+# and forwarding policy without changing how the connection reached us.
+class encrypted-http-transport
+
+function mark-request-encrypted; request mutable ref native-request
+    marker = instance encrypted-http-transport;
+    request.extensions_mut;
+    rust
+        request.extensions_mut().insert(marker);
+
+function install-proxy-metadata; request mutable ref native-request, client ip-addr|none, trusted bool
     # Declare the mutable native borrow; the inline insertion uses that same request.
     # Rust below (and in request-proxy-metadata) depends on the emitted
     # ProxyRequestMetadata name and its field layout.
     # Native Extensions cannot yet select a source-defined class as its generic argument.
     request.extensions_mut;
     rust
-        request.extensions_mut().insert(ProxyRequestMetadata { client, trusted, encrypted });
+        request.extensions_mut().insert(ProxyRequestMetadata { client, trusted });
 
 private function request-proxy-metadata proxy-request-metadata; request ref native-request
     # Keep the private nominal key and default; a primitive key could collide with middleware.
     metadata proxy-request-metadata = rust
-        request.extensions().get::<ProxyRequestMetadata>().cloned().unwrap_or(ProxyRequestMetadata { client: None, trusted: false, encrypted: false })
+        request.extensions().get::<ProxyRequestMetadata>().cloned().unwrap_or(ProxyRequestMetadata { client: None, trusted: false })
     return metadata
 
 function request-proxy-metadata-client ip-addr|none; request ref native-request
@@ -44,8 +52,8 @@ function request-proxy-metadata-trusted bool; request ref native-request
     return metadata.trusted
 
 function request-encrypted bool; request ref native-request
-    metadata = request-proxy-metadata; request
-    return metadata.encrypted
+    return rust
+        request.extensions().get::<EncryptedHttpTransport>().is_some()
 
 private function native-peer-ip ip-addr; address ref projected-socket-addr
     return address.ip;

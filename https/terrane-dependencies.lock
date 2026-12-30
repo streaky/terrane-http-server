@@ -1131,6 +1131,7 @@ name = "terrane_dependency_projection"
 version = "0.0.0"
 dependencies = [
  "asn1-rs",
+ "aws-lc-rs",
  "axum",
  "axum-core",
  "bytes",

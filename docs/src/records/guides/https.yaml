@@ -98,6 +98,11 @@ documentation:
             Preparation checks certificate validity periods, the supplied issuer
             links and the leaf/key match. Clients still verify the name and trust
             chain. The server need not send the root certificate.
+
+            For ECDSA signatures in the supplied chain, the issuer key can use
+            P-256, P-384 or P-521 with SHA-256, SHA-384 or SHA-512. Unsupported
+            algorithms and curves are reported separately from invalid signatures.
+            Both stop startup. Clients may support a different set of algorithms.
         - type: example
           id: pem-listener
           title: Prepare an operator-managed identity

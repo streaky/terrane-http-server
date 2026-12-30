@@ -4,6 +4,10 @@
 //! and projected futures can participate in the pinned HTTP shutdown worker.
 
 use crate::shutdown_serving::Transport;
+use aws_lc_rs::{
+    digest::{SHA256, SHA384, SHA512},
+    signature::{EcdsaCurve, EcdsaSignatureFormat, EcdsaVerificationAlgorithm, UnparsedPublicKey},
+};
 use http::Extensions;
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,14 +23,22 @@ use tokio_rustls::{
     TlsAcceptor,
     rustls::{
         ServerConfig,
-        crypto::aws_lc_rs,
+        crypto::aws_lc_rs::default_provider,
         pki_types::{
             CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, pem::PemObject,
         },
     },
     server::TlsStream,
 };
-use x509_parser::parse_x509_certificate;
+use x509_parser::{
+    certificate::X509Certificate,
+    error::X509Error,
+    oid_registry::{
+        OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY, OID_NIST_EC_P384, OID_NIST_EC_P521,
+        OID_SIG_ECDSA_WITH_SHA256, OID_SIG_ECDSA_WITH_SHA384, OID_SIG_ECDSA_WITH_SHA512,
+    },
+    parse_x509_certificate,
+};
 
 struct Identity {
     acceptor: TlsAcceptor,
@@ -39,7 +51,7 @@ impl Identity {
         key: PrivateKeyDer<'static>,
     ) -> Result<Self, String> {
         let fingerprint = validate_chain(&chain)?;
-        let mut config = ServerConfig::builder_with_provider(aws_lc_rs::default_provider().into())
+        let mut config = ServerConfig::builder_with_provider(default_provider().into())
             .with_safe_default_protocol_versions()
             .and_then(|builder| builder.with_no_client_auth().with_single_cert(chain, key))
             .map_err(|err| format!("invalid HTTPS certificate or private key: {err}"))?;
@@ -77,12 +89,70 @@ fn validate_chain(chain: &[CertificateDer<'_>]) -> Result<String, String> {
         if !issuer.is_ca() || child.issuer() != issuer.subject() {
             return Err("expected a leaf-first HTTPS certificate chain".into());
         }
-        child
-            .verify_signature(Some(issuer.public_key()))
-            .map_err(|_| "invalid HTTPS certificate chain signature")?;
+        verify_chain_signature(&child, &issuer)?;
         child = issuer;
     }
     Ok(format!("spki-sha256-v1:{digest:x}"))
+}
+
+fn verify_chain_signature(
+    child: &X509Certificate<'_>,
+    issuer: &X509Certificate<'_>,
+) -> Result<(), String> {
+    let signature = &child.signature_algorithm;
+    let key = issuer.public_key();
+    if *signature != child.tbs_certificate.signature || child.signature_value.unused_bits != 0 {
+        return Err("invalid HTTPS certificate chain signature parameters".into());
+    }
+
+    // x509-parser's verifier only handles a subset of ECDSA. X.509 specifies
+    // the digest on the child and the curve on the issuer, independently.
+    let digest = if signature.algorithm == OID_SIG_ECDSA_WITH_SHA256 {
+        &SHA256
+    } else if signature.algorithm == OID_SIG_ECDSA_WITH_SHA384 {
+        &SHA384
+    } else if signature.algorithm == OID_SIG_ECDSA_WITH_SHA512 {
+        &SHA512
+    } else {
+        return child.verify_signature(Some(key)).map_err(|err| match err {
+            X509Error::SignatureUnsupportedAlgorithm => format!(
+                "unsupported HTTPS certificate chain signature algorithm {}",
+                signature.algorithm
+            ),
+            _ => "invalid HTTPS certificate chain signature".into(),
+        });
+    };
+    if signature.parameters.is_some()
+        || key.algorithm.algorithm != OID_KEY_TYPE_EC_PUBLIC_KEY
+        || key.subject_public_key.unused_bits != 0
+    {
+        return Err("invalid HTTPS certificate chain signature parameters".into());
+    }
+    let oid = key
+        .algorithm
+        .parameters
+        .as_ref()
+        .and_then(|parameters| parameters.as_oid().ok())
+        .ok_or("invalid HTTPS certificate issuer EC parameters")?;
+    let curve = if oid == OID_EC_P256 {
+        EcdsaCurve::P256
+    } else if oid == OID_NIST_EC_P384 {
+        EcdsaCurve::P384
+    } else if oid == OID_NIST_EC_P521 {
+        EcdsaCurve::P521
+    } else {
+        return Err(format!(
+            "unsupported HTTPS certificate issuer EC curve {oid}"
+        ));
+    };
+    let algorithm = EcdsaVerificationAlgorithm::get(curve, digest, EcdsaSignatureFormat::ASN1)
+        .ok_or("unsupported HTTPS certificate chain signature algorithm")?;
+    UnparsedPublicKey::new(algorithm, key.subject_public_key.data.as_ref())
+        .verify(
+            child.tbs_certificate.as_ref(),
+            child.signature_value.data.as_ref(),
+        )
+        .map_err(|_| "invalid HTTPS certificate chain signature".into())
 }
 
 pub struct Snapshot {

@@ -7,7 +7,7 @@ from /core/filesystem/paths import path
 from /core/networking import listen-tcp
 from /core/process import arguments
 from /core/time import clock, duration
-from /streaky/http-server import create-application
+from /streaky/http-server import create-application, response-stream, websocket-session
 from /streaky/http-server/internal import incoming-request, wire-response, encoded-response
 from /streaky/http-server-https import https-listener, https-error, self-signed-https, https-from-pem
 
@@ -24,8 +24,47 @@ async function inspect wire-response throws throwable; incoming incoming-request
                     return encoded-response; 200, 'text/plain', (peer + '|' + client + '|' + scheme + '|' + url)
     return encoded-response; 500, 'text/plain', 'missing metadata'
 
-private async function next-command string throws throwable;
-    file = instance path; 'command'
+private class stream-progress
+    private chunk int = 0
+
+    mutable function advance int;
+        this.chunk = this.chunk + 1
+        return this.chunk
+
+private class slow-stream implements response-stream
+    private progress shared ref stream-progress = shared ref (instance stream-progress;)
+
+    async function next-chunk string|none throws throwable;
+        progress = this.progress
+        chunk = progress.advance;
+        if chunk == 1
+            return 'started'
+        if chunk == 2
+            _release = await wait-for-file; 'release'
+            return 'finished'
+        return none
+
+    function cancel;
+        return
+
+async function slow wire-response throws throwable; incoming incoming-request
+    response = encoded-response; 200, 'text/plain', ''
+    response.stream = instance slow-stream;
+    return move response
+
+async function echo-session none throws throwable; session websocket-session
+    while true
+        event = await session.receive;
+        if event.kind == 'closed'
+            return none
+        if event.kind == 'text'
+            text = event.text
+            if text != none
+                await session.send-text; text
+    return none
+
+private async function wait-for-file string throws throwable; name string
+    file = instance path; move name
     while true
         loaded = filesystem-read-bounded; (filesystem-capability;), file, 32
         if not loaded.failed
@@ -40,8 +79,9 @@ class operator
 
     async function wait none throws throwable;
         while true
-            command = await next-command;
+            command = await wait-for-file; 'command'
             if command == 'shutdown'
+                print; 'shutdown-requested'
                 return none
             current = this.tls
             if current != none
@@ -83,6 +123,8 @@ async function main throws throwable;
     if mode == 'pem'
         tls = https-from-pem; argv[5].text, argv[6].text
     app = create-application;
+    app = app.route; 'GET', '/slow', slow
+    app = app.websocket; '/events', echo-session
     app = app.route; 'GET', '/fixture/context', inspect
     app = app.with-connection-limit; maximum
     bound = await listen-tcp; address
