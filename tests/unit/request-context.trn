@@ -88,6 +88,34 @@ function test-forwarded-scheme-respects-trust-and-standard-precedence;
     if scheme != none
         assert-equal-string; scheme, 'https'
 
+function test-trusted-proxy-over-tls-reports-external-scheme;
+    request = native-request::new; (native-body::empty;)
+    mark-request-encrypted; request
+    install-proxy-metadata; request, none, true
+    unknown = capture-request-context; request, '/'
+    assert-equal-bool; (unknown.scheme;) == none, true
+    (request.headers_mut;).insert; (native-header-name::from_str; 'x-forwarded-proto'), (native-header-value::from_str; 'http')
+    external = capture-request-context; request, '/'
+    scheme = external.scheme;
+    assert-equal-bool; scheme != none, true
+    if scheme != none
+        assert-equal-string; scheme, 'http'
+
+function test-replacing-proxy-identity-preserves-listener-scheme;
+    request = native-request::new; (native-body::empty;)
+    mark-request-encrypted; request
+    install-proxy-metadata; request, none, true
+    (request.headers_mut;).insert; (native-header-name::from_str; 'x-forwarded-proto'), (native-header-value::from_str; 'http')
+    client = ip-addr::from_str; '192.0.2.44'
+    install-proxy-metadata; request, client, false
+    context = capture-request-context; request, '/'
+    assert-equal-bool; (context.via-trusted-proxy;), false
+    assert-forwarded-address; (client-address; request), '192.0.2.44/32'
+    scheme = context.scheme;
+    assert-equal-bool; scheme != none, true
+    if scheme != none
+        assert-equal-string; scheme, 'https'
+
 function test-undecodable-rightmost-legacy-scheme-fails-closed;
     builder = request-builder::new;
     builder = builder.uri; '/metadata'

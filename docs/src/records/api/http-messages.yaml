@@ -33,6 +33,10 @@ documentation:
         `route-pattern() -> string`, `http-version() -> string`, `scheme() -> string|none`,
         `authority() -> string|none`, `url() -> string|none`, `peer-ip() -> string|none`,
         `client-ip() -> string|none`, and `via-trusted-proxy() -> bool`.
+        A direct request reports `https` on a [[http-server.guide.https]] listener
+        and `http` on a plain listener. Untrusted forwarded headers do not affect
+        these values. Behind a trusted proxy, the external scheme comes from
+        [[http-server.guide.proxy-security]] and can be unknown.
         `path()` excludes the query and preserves percent escapes. On a mounted route it
         uses Axum's original URI when available; otherwise it uses the current request URI.
         `target()` uses the same URI selection, includes the query, and returns `/`

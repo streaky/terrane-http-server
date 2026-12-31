@@ -1,0 +1,142 @@
+namespace https-fixture
+
+from /core/errors import throwable
+from /core/encodings import utf8
+from /core/filesystem import filesystem-capability, filesystem-read-bounded, filesystem-remove
+from /core/filesystem/paths import path
+from /core/networking import listen-tcp
+from /core/process import arguments
+from /core/time import clock, duration
+from /streaky/http-server import create-application, response-stream, websocket-session
+from /streaky/http-server/internal import incoming-request, wire-response, encoded-response
+from /streaky/http-server-https import https-listener, https-error, self-signed-https, https-from-pem
+
+async function inspect wire-response throws throwable; incoming incoming-request
+    request = incoming.context;
+    peer = request.peer-ip;
+    client = request.client-ip;
+    scheme = request.scheme;
+    url = request.url;
+    if peer != none
+        if client != none
+            if scheme != none
+                if url != none
+                    return encoded-response; 200, 'text/plain', (peer + '|' + client + '|' + scheme + '|' + url)
+    return encoded-response; 500, 'text/plain', 'missing metadata'
+
+private class stream-progress
+    private chunk int = 0
+
+    mutable function advance int;
+        this.chunk = this.chunk + 1
+        return this.chunk
+
+private class slow-stream implements response-stream
+    private progress shared ref stream-progress = shared ref (instance stream-progress;)
+
+    async function next-chunk string|none throws throwable;
+        progress = this.progress
+        chunk = progress.advance;
+        if chunk == 1
+            return 'started'
+        if chunk == 2
+            _release = await wait-for-file; 'release'
+            return 'finished'
+        return none
+
+    function cancel;
+        return
+
+async function slow wire-response throws throwable; incoming incoming-request
+    response = encoded-response; 200, 'text/plain', ''
+    response.stream = instance slow-stream;
+    return move response
+
+async function echo-session none throws throwable; session websocket-session
+    while true
+        event = await session.receive;
+        if event.kind == 'closed'
+            return none
+        if event.kind == 'text'
+            text = event.text
+            if text != none
+                await session.send-text; text
+    return none
+
+private async function wait-for-file string throws throwable; name string
+    file = instance path; move name
+    while true
+        loaded = filesystem-read-bounded; (filesystem-capability;), file, 32
+        if not loaded.failed
+            _removed = filesystem-remove; (filesystem-capability;), file
+            return (move loaded.data).decode; utf8
+        await clock::sleep; (duration::milliseconds; 10)
+    return ''
+
+class operator
+    tls https-listener|none = none
+    name string = ''
+
+    async function wait none throws throwable;
+        while true
+            command = await wait-for-file; 'command'
+            if command == 'shutdown'
+                print; 'shutdown-requested'
+                return none
+            current = this.tls
+            if current != none
+                if command == 'identity'
+                    active = current.identity;
+                    if active != none
+                        print; 'identity'
+                        print; active.address
+                        print; active.revision
+                        print; active.fingerprint
+                    else
+                        print; 'inactive'
+                if command == 'rotate' or command == 'invalid'
+                    name = this.name
+                    if command == 'invalid'
+                        name = 'not a valid hostname!'
+                    try
+                        next = await current.rotate; name
+                        print; 'rotated'
+                        print; next.address
+                        print; next.revision
+                        print; next.fingerprint
+                    catch https-error
+                        print; 'rotate-error'
+            else
+                print; 'plain'
+        return none
+
+async function main throws throwable;
+    argv = arguments;
+    mode = argv[0].text
+    address = argv[1].text
+    name = argv[2].text
+    maximum uint32 = argv[3].text.radix; 10
+    connection-ms uint32 = argv[4].text.radix; 10
+    tls https-listener|none = none
+    if mode == 'generated'
+        tls = self-signed-https; name
+    if mode == 'pem'
+        tls = https-from-pem; argv[5].text, argv[6].text
+    app = create-application;
+    app = app.route; 'GET', '/slow', slow
+    app = app.websocket; '/events', echo-session
+    app = app.route; 'GET', '/fixture/context', inspect
+    app = app.with-connection-limit; maximum
+    bound = await listen-tcp; address
+    print; bound.local-address
+    hook = instance operator;
+    hook.tls = tls
+    hook.name = name
+    if tls != none
+        await app.serve-listener-until; move bound, hook.wait, connection-ms = connection-ms, tls = tls
+        active = tls.identity;
+        if active == none
+            print; 'inactive-after-shutdown'
+    else
+        await app.serve-listener-until; move bound, hook.wait, connection-ms = connection-ms
+    print; 'drained'

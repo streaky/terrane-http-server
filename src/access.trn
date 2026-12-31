@@ -18,10 +18,20 @@ class proxy-request-metadata
         this.client = client
         this.trusted = trusted
 
+# Transport belongs to the listener. Middleware can replace the resolved client
+# and forwarding policy without changing how the connection reached us.
+class encrypted-http-transport
+
+function mark-request-encrypted; request mutable ref native-request
+    marker = instance encrypted-http-transport;
+    request.extensions_mut;
+    rust
+        request.extensions_mut().insert(marker);
+
 function install-proxy-metadata; request mutable ref native-request, client ip-addr|none, trusted bool
     # Declare the mutable native borrow; the inline insertion uses that same request.
     # Rust below (and in request-proxy-metadata) depends on the emitted
-    # ProxyRequestMetadata name and its client/trusted field layout.
+    # ProxyRequestMetadata name and its field layout.
     # Native Extensions cannot yet select a source-defined class as its generic argument.
     request.extensions_mut;
     rust
@@ -40,6 +50,10 @@ function request-proxy-metadata-client ip-addr|none; request ref native-request
 function request-proxy-metadata-trusted bool; request ref native-request
     metadata = request-proxy-metadata; request
     return metadata.trusted
+
+function request-encrypted bool; request ref native-request
+    return rust
+        request.extensions().get::<EncryptedHttpTransport>().is_some()
 
 private function native-peer-ip ip-addr; address ref projected-socket-addr
     return address.ip;

@@ -41,10 +41,9 @@ documentation:
 
         Nonempty typed handler results are response bodies; `none`/void defaults to
         204 with no body. The server applies response-context overrides after successful
-        handler completion. A plain TCP listener does not provide TLS or certificate
-        verification metadata: the reported scheme is `http` unless trusted proxy
-        metadata supplies a well-formed effective external scheme; unknown or malformed
-        trusted forwarded scheme yields `none`.
+        handler completion. Direct requests report `http` on a plain listener and
+        `https` with [[http-server.guide.https]]. For a trusted proxy the reported
+        scheme is the external one; missing or malformed metadata yields `none`.
 
         Explicit `operation-id` values remain unchanged for single-method endpoints. An
         explicit ID on a multi-method endpoint is rejected because it cannot name each

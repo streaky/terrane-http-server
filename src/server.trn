@@ -16,6 +16,10 @@ from /deps/http import StatusCode as status-code
 public interface controller
     consuming function routes routes; registered-routes routes
 
+# Keep TLS dependencies and capabilities out of plain TCP applications.
+public interface listener-security
+    async function serve-tls none throws throwable; listener native-tcp-listener, router native-router, maximum uint32, shutdown async function to none throws throwable, connection-ms uint32
+
 private class transport-observation
     callback function from string to none
     limit uint32
@@ -157,7 +161,7 @@ public class application
     function has-routes bool;
         return (this.router.has_routes;) or this.websockets.length > 0 or this.root-openapi != none
 
-    private consuming function serving-router native-router;
+    private consuming function serving-router native-router; encrypted bool = false
         router = move this.router
         root-openapi = move this.root-openapi
         if root-openapi != none
@@ -171,7 +175,7 @@ public class application
         observation = this.observation
         if observation != none
             router = install-transport-observer; move router, observation.callback, observation.limit, observation.capture-all
-        return apply-access-policy; move router, direct-policy, client-policy
+        return apply-access-policy; move router, direct-policy, client-policy, encrypted
 
     consuming async function serve none throws throwable;
         bound = await listen-tcp; this.address
@@ -209,7 +213,13 @@ public class application
         await serve-gracefully; listeners, router, maximum, move shutdown, connection-ms
         return none
 
-    consuming async function serve-listener-until none throws throwable; bound tcp-listener, shutdown async function to none throws throwable, connection-ms uint32 = 0
+    consuming async function serve-listener-until none throws throwable; bound tcp-listener, shutdown async function to none throws throwable, connection-ms uint32 = 0, tls listener-security|none = none
+        if tls != none
+            maximum = this.maximum-connections
+            router = this.serving-router; true
+            listener = bound.into-native;
+            await tls.serve-tls; move listener, move router, maximum, move shutdown, connection-ms
+            return none
         bounds list of tcp-listener = list
         bounds.append; move bound
         await this.serve-listeners-until; move bounds, move shutdown, connection-ms
@@ -220,7 +230,7 @@ public function create-application application;
     documented-mounts list of string = list;
     return instance application; (native-router::new;), '127.0.0.1:3000', (instance access-policy;), move websockets, 0, none, move documented-mounts, none
 
-private function apply-access-policy native-router; router native-router, direct-policy network-policy, client-policy network-policy
+private function apply-access-policy native-router; router native-router, direct-policy network-policy, client-policy network-policy, encrypted bool
     middleware = async function native-response; request native-request, next middleware-next
         direct = direct-address; request
         direct-allowed bool = false
@@ -232,8 +242,10 @@ private function apply-access-policy native-router; router native-router, direct
         if not client-allowed
             if client != none
                 client-allowed = client-policy.permits; client
-        install-proxy-metadata; request, client, trust-forwarded
         if direct-allowed and client-allowed
+            if encrypted
+                mark-request-encrypted; request
+            install-proxy-metadata; request, client, trust-forwarded
             return await next.run; request
         return (status-code::FORBIDDEN).into_response;
     return router.layer; (from-fn; middleware)
@@ -257,6 +269,7 @@ private async function serve-gracefully none throws throwable; listeners mutable
         crate::shutdown_serving::serve_listeners_until(
             listeners.take().expect("graceful listeners are owned exactly once").into_unique_vec(),
             router, maximum, async move { shutdown().await }, connection_ms,
+            crate::shutdown_serving::plain,
         ).await.err()
     if failure != none
         throw failure
